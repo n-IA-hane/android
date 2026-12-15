@@ -8,6 +8,7 @@ import io.homeassistant.companion.android.common.data.servers.ServerManager
 import io.homeassistant.companion.android.common.data.servers.UrlState
 import io.homeassistant.companion.android.common.data.websocket.HAWebSocketException
 import io.homeassistant.companion.android.common.data.websocket.SubscriptionReconnectPolicy
+import io.homeassistant.companion.android.common.data.websocket.UnknownSubscriptionException
 import io.homeassistant.companion.android.common.data.websocket.WebSocketCore
 import io.homeassistant.companion.android.common.data.websocket.WebSocketRequest
 import io.homeassistant.companion.android.common.data.websocket.WebSocketSession
@@ -828,9 +829,15 @@ internal class WebSocketCoreImpl(
         val response = sendMessage(subscription)
         if (response?.success == true) return accepts(response.result)
 
-        Timber.e("Unable to subscribe to ${subscription.request}")
         // Still tracked when the server rejected it; without answer sendMessage already dropped it
         response?.id?.let { activeMessages.remove(it) }
+        if (subscription.request.session != null &&
+            response?.success == false &&
+            (response.error as? JsonObject)?.get("code") == JsonPrimitive("unknown_command")
+        ) {
+            throw UnknownSubscriptionException()
+        }
+        Timber.e("Unable to subscribe to ${subscription.request}")
         return false
     }
 

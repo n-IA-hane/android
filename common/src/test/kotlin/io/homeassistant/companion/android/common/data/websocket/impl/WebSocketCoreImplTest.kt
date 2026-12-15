@@ -222,6 +222,165 @@ class WebSocketCoreImplTest {
         }
     }
 
+    private suspend fun TestScope.callChannel(): NativeCallRepository {
+        setupServer(webhookId = "registration")
+        prepareAuthenticationAnswer()
+        assertTrue(webSocketCore.connect())
+        return NativeCallRepository(webSocketCore, checkNotNull(webSocketCore.sessions.value))
+    }
+
+    private fun rejectCallSubscription(code: String) {
+        every { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) } answers {
+            webSocketListener.onMessage(
+                mockConnection,
+                """{"id":2,"type":"result","success":false,"error":{"code":"$code"}}""",
+            )
+            true
+        }
+    }
+
+    @Test
+    fun `Given a server still loading when the call subscription is unknown then await setup and resubscribe exactly once`() = runTest {
+        val channel = callChannel()
+        rejectCallSubscription("unknown_command")
+        every { mockConnection.send(match<String> { it.contains("integration/wait") }) } returns true
+        every { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") && it.contains(""""id":4""") }) } answers {
+            webSocketListener.onMessage(
+                mockConnection,
+                """[
+                    {"id":4,"type":"result","success":true,"result":{"version":1,"capabilities":["notify","calls.audio"]}},
+                    {"id":4,"type":"event","event":{"type":"hello","version":1,"capabilities":["notify","calls.audio"],"binding_id":"4ea1d676-42f3-4228-9d65-fb1b8c5bb297"}},
+                    {"id":4,"type":"event","event":{"type":"notification","message":"Ready"}}
+                ]""",
+            )
+            true
+        }
+        channel.events(FakeClock()).test {
+            runCurrent()
+            verify(exactly = 1) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
+            verify(exactly = 1) { mockConnection.send(match<String> { it.contains("integration/wait") && it.contains(""""domain":"companion_lab"""") }) }
+            expectNoEvents()
+            webSocketListener.onMessage(
+                mockConnection,
+                """{"id":3,"type":"result","success":true,"result":{"integration_loaded":true}}""",
+            )
+            assertEquals(NativeCallEvent.Notification("Ready"), awaitItem())
+            verify(exactly = 2) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
+            closeConnection()
+            awaitComplete()
+        }
+        verify(exactly = 1) { mockOkHttpClient.newWebSocket(any(), any()) }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["unauthorized", "not_found", "not_supported", "invalid_format"])
+    fun `Given a rejected registration when subscribing to calls then never wait or retry`(code: String) = runTest {
+        val channel = callChannel()
+        rejectCallSubscription(code)
+        channel.events(FakeClock()).test { awaitComplete() }
+        verify(exactly = 1) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
+        verify(exactly = 0) { mockConnection.send(match<String> { it.contains("integration/wait") }) }
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = [
+            """{"id":3,"type":"result","success":false,"error":{"code":"unknown_command"}}""",
+            """{"id":3,"type":"result","success":false,"error":{"code":"unauthorized"}}""",
+            """{"id":3,"type":"result","success":true,"result":{"integration_loaded":false}}""",
+            """{"id":3,"type":"result","success":true,"result":{"integration_loaded":"true"}}""",
+            """{"id":3,"type":"result","success":true,"result":{}}""",
+        ],
+    )
+    fun `Given no confirmed integration when waiting for calls then leave the socket available`(reply: String) = runTest {
+        val channel = callChannel()
+        rejectCallSubscription("unknown_command")
+        every { mockConnection.send(match<String> { it.contains("integration/wait") }) } answers {
+            webSocketListener.onMessage(mockConnection, reply)
+            true
+        }
+        channel.events(FakeClock()).test { awaitComplete() }
+        verify(exactly = 1) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
+        verify(exactly = 1) { mockConnection.send(match<String> { it.contains("integration/wait") }) }
+        mockPongAnswer()
+        assertTrue(webSocketCore.ping())
+        verify(exactly = 1) { mockOkHttpClient.newWebSocket(any(), any()) }
+    }
+
+    @Test
+    fun `Given repeated unknown command after integration setup then wait just once`() = runTest {
+        val channel = callChannel()
+        rejectCallSubscription("unknown_command")
+        every { mockConnection.send(match<String> { it.contains("integration/wait") }) } answers {
+            webSocketListener.onMessage(
+                mockConnection,
+                """{"id":3,"type":"result","success":true,"result":{"integration_loaded":true}}""",
+            )
+            true
+        }
+        every { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") && it.contains(""""id":4""") }) } answers {
+            webSocketListener.onMessage(
+                mockConnection,
+                """{"id":4,"type":"result","success":false,"error":{"code":"unknown_command"}}""",
+            )
+            true
+        }
+        channel.events(FakeClock()).test { awaitComplete() }
+        verify(exactly = 2) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
+        verify(exactly = 1) { mockConnection.send(match<String> { it.contains("integration/wait") }) }
+    }
+
+    @Test
+    fun `Given a server timeout during integration setup then stop waiting without retrying`() = runTest {
+        val channel = callChannel()
+        rejectCallSubscription("unknown_command")
+        every { mockConnection.send(match<String> { it.contains("integration/wait") }) } returns true
+        channel.events(FakeClock()).test {
+            runCurrent()
+            advanceTimeBy(29_999)
+            expectNoEvents()
+            advanceTimeBy(2)
+            awaitComplete()
+        }
+        assertTrue(webSocketCore.activeMessages.isEmpty())
+        verify(exactly = 1) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
+    }
+
+    @Test
+    fun `Given a lost socket while awaiting integration setup then never reconnect on behalf of calls`() = runTest {
+        val channel = callChannel()
+        rejectCallSubscription("unknown_command")
+        every { mockConnection.send(match<String> { it.contains("integration/wait") }) } returns true
+        channel.events(FakeClock()).test {
+            runCurrent()
+            closeConnection()
+            awaitComplete()
+        }
+        advanceTimeBy(60_000)
+        assertTrue(webSocketCore.activeMessages.isEmpty())
+        verify(exactly = 1) { mockOkHttpClient.newWebSocket(any(), any()) }
+        verify(exactly = 1) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
+    }
+
+    @Test
+    fun `Given opt out during integration setup when a late reply arrives then ignore it`() = runTest {
+        val channel = callChannel()
+        rejectCallSubscription("unknown_command")
+        every { mockConnection.send(match<String> { it.contains("integration/wait") }) } returns true
+        channel.events(FakeClock()).test {
+            runCurrent()
+            cancelAndIgnoreRemainingEvents()
+        }
+        runCurrent()
+        webSocketListener.onMessage(
+            mockConnection,
+            """{"id":3,"type":"result","success":true,"result":{"integration_loaded":true}}""",
+        )
+        runCurrent()
+        assertTrue(webSocketCore.activeMessages.isEmpty())
+        verify(exactly = 1) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
+    }
+
     @Test
     fun `Given a phone clock behind by 1300 ms when a 90 second invite arrives then validate against live remaining time`() = runTest {
         setupServer(webhookId = "registration")

@@ -35,7 +35,10 @@ internal interface WebSocketCore {
     /** Observe authenticated connections, emitting null on disconnect. Does not open a socket. */
     val sessions: Flow<WebSocketSession?>
 
-    /** Collect JSON events on one connection after validating its subscription acknowledgement. */
+    /**
+     * Collect JSON events on one connection after validating its subscription acknowledgement.
+     * Throws [UnknownSubscriptionException] if the server does not recognize this command.
+     */
     fun subscribeOn(
         session: WebSocketSession,
         message: Map<String, Any?>,
@@ -118,6 +121,9 @@ internal interface WebSocketCore {
 
     suspend fun server(): Server?
 }
+
+/** A server can accept connections before it registers all integration commands. */
+internal class UnknownSubscriptionException : Exception("Unknown WebSocket subscription command")
 
 /** What [WebSocketCore.subscribeTo] does with a subscription when the connection is lost. */
 internal sealed interface SubscriptionReconnectPolicy {

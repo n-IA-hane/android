@@ -1,5 +1,6 @@
 package io.homeassistant.companion.android.common.data.call
 
+import io.homeassistant.companion.android.common.data.websocket.UnknownSubscriptionException
 import io.homeassistant.companion.android.common.data.websocket.WebSocketCore
 import io.homeassistant.companion.android.common.data.websocket.WebSocketRequest
 import io.homeassistant.companion.android.common.data.websocket.WebSocketSession
@@ -9,13 +10,19 @@ import java.io.IOException
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
+import timber.log.Timber
 
+private const val DOMAIN = "companion_lab"
+private val STARTUP_TIMEOUT = 30.seconds
 private val REQUEST_TIMEOUT = 8.seconds
 private const val MAX_SDP_LENGTH = 65536
 
@@ -29,17 +36,21 @@ class NativeCallRepository internal constructor(
         val server = core.server() ?: return@flow
         val webhook = server.connection.webhookId?.takeIf(String::isNotBlank) ?: return@flow
         val request = mapOf(
-            "type" to "companion_lab/subscribe",
+            "type" to "$DOMAIN/subscribe",
             "webhook_id" to webhook,
             "versions" to listOf(VERSION),
             "capabilities" to CAPABILITIES,
         )
         val events = NativeCallEvents(server.id)
-        emitAll(
-            core.subscribeOn(session, request, ::negotiated).mapNotNull {
-                events.receive(it, clock.now().toEpochMilliseconds())
-            },
-        )
+        val channel = core.subscribeOn(session, request, ::negotiated)
+            .retryWhen { error, attempt ->
+                error is UnknownSubscriptionException && attempt == 0L && core.awaitCallSupport(session, webhook)
+            }
+            .catch { error ->
+                if (error !is UnknownSubscriptionException) throw error
+                Timber.d("Incoming calls are unavailable on this server")
+            }
+        emitAll(channel.mapNotNull { events.receive(it, clock.now().toEpochMilliseconds()) })
     }
 
     /** Recheck eligibility and expiry after the round trip, before displaying an incoming call. */
@@ -96,7 +107,7 @@ class NativeCallRepository internal constructor(
         data: Map<String, Any> = emptyMap(),
     ): JsonObject {
         val message = mapOf(
-            "type" to "companion_lab/call",
+            "type" to "$DOMAIN/call",
             "invitation_id" to invitation.callId,
             "action" to action,
         ) + data
@@ -107,4 +118,12 @@ class NativeCallRepository internal constructor(
         val response = core.sendMessage(WebSocketRequest(message, REQUEST_TIMEOUT, session))
         return response?.takeIf { it.success == true }?.result ?: throw IOException("Call command failed")
     }
+}
+
+/** Wait for an integration already scheduled by Home Assistant, without polling or opening another socket. */
+private suspend fun WebSocketCore.awaitCallSupport(session: WebSocketSession, webhook: String): Boolean {
+    val query = mapOf("type" to "integration/wait", "domain" to DOMAIN)
+    val response = sendMessage(WebSocketRequest(query, STARTUP_TIMEOUT, session))
+    val result = response?.takeIf { it.success == true }?.result as? JsonObject
+    return result?.get("integration_loaded") == JsonPrimitive(true) && server()?.connection?.webhookId == webhook
 }

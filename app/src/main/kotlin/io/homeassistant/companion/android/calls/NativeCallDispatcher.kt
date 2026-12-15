@@ -84,7 +84,7 @@ class NativeCallDispatcher @Inject internal constructor(
                     is NativeCallEvent.Notification -> notify(event.message)
                     is NativeCallEvent.End -> {
                         pending.remove(event.invitation)?.cancelAndJoin()
-                        state.find(event.invitation)?.end?.complete(CallEnd.Remote)
+                        state.find(event.invitation)?.end?.complete(CallEnd.Remote(event.reason))
                     }
                     is NativeCallEvent.Start -> pending[event.invitation] = launch {
                         try {

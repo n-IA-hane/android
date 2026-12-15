@@ -94,7 +94,7 @@ class NativeCallRepositoryTest {
             }
             MessageSocketResponse(success = true, result = Json.parseToJsonElement(payload))
         }
-        assertTrue(repository.answer(invitation))
+        assertEquals(NativeCallAnswer.Reserved, repository.answer(invitation))
         assertEquals("answer", repository.offer(invitation, "offer"))
         repository.candidate(invitation, "candidate:1", "audio", 0)
         assertTrue(repository.ready(invitation))

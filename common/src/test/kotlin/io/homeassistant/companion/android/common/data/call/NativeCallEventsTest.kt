@@ -1,5 +1,6 @@
 package io.homeassistant.companion.android.common.data.call
 
+import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
 import kotlinx.serialization.json.Json
@@ -13,6 +14,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -23,6 +25,46 @@ class NativeCallEventsTest {
     private val start = vectors.getValue("start").jsonObject
     private val hello = vectors.getValue("hello").jsonObject
     private val events = NativeCallEvents(1)
+
+    @Test
+    fun `Given terminal replies and live ends when the reason matches then suppress ringing and preserve the reason`() {
+        val reasons = mapOf(
+            "answered_elsewhere" to NativeCallEndReason.AnsweredElsewhere,
+            "declined_elsewhere" to NativeCallEndReason.DeclinedElsewhere,
+            "timeout" to NativeCallEndReason.Timeout,
+            "cancelled" to NativeCallEndReason.Cancelled,
+            "failed" to NativeCallEndReason.Failed,
+            "declined" to NativeCallEndReason.Declined,
+            "busy" to NativeCallEndReason.Busy,
+            "hangup" to NativeCallEndReason.Hangup,
+            "revoked" to NativeCallEndReason.Revoked,
+            "future" to NativeCallEndReason.Unknown,
+        )
+        reasons.forEach { (wire, reason) ->
+            val subscription = NativeCallEvents(1)
+            subscription.receive(hello)
+            val call = subscription.receive(start) as NativeCallEvent.Start
+            val reply = Json.parseToJsonElement("""{"state":"ended","reason":"$wire"}""").jsonObject
+            assertNull(call.description(reply, TestTimeSource().markNow()))
+            assertEquals(NativeCallAnswer.Ended(reason), reply.answerResult(call.invitation))
+            val end = JsonObject(vectors.getValue("end").jsonObject + ("reason" to JsonPrimitive(wire)))
+            assertEquals(NativeCallEvent.End(call.invitation, reason), subscription.receive(end))
+            assertNull(subscription.receive(end))
+            assertNull(subscription.receive(start))
+        }
+    }
+
+    @Test
+    fun `Given an answer response when connecting then only a matching reservation can start media`() {
+        events.receive(hello)
+        val invitation = (events.receive(start) as NativeCallEvent.Start).invitation
+        val connecting = JsonObject(start + ("state" to JsonPrimitive("connecting")))
+        assertEquals(NativeCallAnswer.Reserved, connecting.answerResult(invitation))
+        assertThrows(IOException::class.java) { JsonObject(connecting - "invitation_id").answerResult(invitation) }
+        val ended = JsonObject(connecting + ("state" to JsonPrimitive("ended")))
+        assertEquals(NativeCallAnswer.Ended(NativeCallEndReason.Unknown), ended.answerResult(invitation))
+        assertThrows(IOException::class.java) { ended.answerResult(invitation.copy(callId = "other")) }
+    }
 
     @Test
     fun `Given shared local traces when replayed then terminal and duplicate events never ring twice`() {

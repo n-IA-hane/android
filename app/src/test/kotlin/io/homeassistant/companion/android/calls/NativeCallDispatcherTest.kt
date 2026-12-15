@@ -3,6 +3,7 @@ package io.homeassistant.companion.android.calls
 import android.content.Context
 import android.os.Build
 import io.homeassistant.companion.android.common.data.call.NativeCallDescription
+import io.homeassistant.companion.android.common.data.call.NativeCallEndReason
 import io.homeassistant.companion.android.common.data.call.NativeCallEvent
 import io.homeassistant.companion.android.common.data.call.NativeCallInvitation
 import io.homeassistant.companion.android.common.data.call.NativeCallRepository
@@ -83,6 +84,20 @@ class NativeCallDispatcherTest {
     }
 
     @Test
+    fun `Given a live end when a duplicate arrives then preserve the first reason and block stale actions`() = runTest {
+        listen(enabled = true)
+        events.emit(event)
+        runCurrent()
+        val call = requireNotNull(state.find(invitation))
+        events.emit(NativeCallEvent.End(invitation, NativeCallEndReason.AnsweredElsewhere))
+        events.emit(NativeCallEvent.End(invitation, NativeCallEndReason.Timeout))
+        runCurrent()
+        assertEquals(CallEnd.Remote(NativeCallEndReason.AnsweredElsewhere), call.end.await())
+        assertFalse(call.answerFrom(AnswerSource.Notification))
+        verify(exactly = 1) { NativeCallService.start(context, any()) }
+    }
+
+    @Test
     fun `Given a revoked registration when the server rejects get then never show an incoming call`() = runTest {
         coEvery { repository.describe(event) } throws IOException("Registration revoked")
         listen(enabled = true)
@@ -118,7 +133,7 @@ class NativeCallDispatcherTest {
         preference.value = false
         runCurrent()
         assertEquals(0, events.subscriptionCount.value)
-        assertEquals(CallEnd.Remote, call.end.await())
+        assertEquals(CallEnd.Remote(), call.end.await())
         coVerify(exactly = 0) { repository.answer(any()) }
     }
 
@@ -166,7 +181,7 @@ class NativeCallDispatcherTest {
         coEvery { fresh.describe(event) } returns NativeCallDescription("Caller", time.markNow() + 60.seconds)
         sessions.value = fresh
         runCurrent()
-        assertEquals(CallEnd.Remote, previous.end.await())
+        assertEquals(CallEnd.Remote(), previous.end.await())
         events.emit(event)
         runCurrent()
         assertFalse(previous.answerFrom(AnswerSource.Notification))
@@ -291,7 +306,7 @@ class NativeCallDispatcherTest {
         sessions.value = null
         runCurrent()
         assertEquals(0, events.subscriptionCount.value)
-        assertEquals(CallEnd.Remote, call.end.await())
+        assertEquals(CallEnd.Remote(), call.end.await())
         val fresh = mockk<NativeCallRepository>()
         every { fresh.events() } returns events
         sessions.value = fresh

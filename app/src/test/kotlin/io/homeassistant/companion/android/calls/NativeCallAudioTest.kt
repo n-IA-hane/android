@@ -59,7 +59,7 @@ class NativeCallAudioTest {
     @Test
     fun `Given an end during adoption when the reply arrives then release without enabling audio`() = runTest {
         coEvery { repository.ready(invitation) } coAnswers {
-            this@NativeCallAudioTest.call.end.complete(CallEnd.Remote)
+            this@NativeCallAudioTest.call.end.complete(CallEnd.Remote())
             true
         }
         connection.value = ConnectionState.Connected

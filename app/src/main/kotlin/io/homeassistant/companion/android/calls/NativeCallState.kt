@@ -23,14 +23,6 @@ internal sealed interface AnswerSource {
     data object Notification : AnswerSource
 }
 
-internal sealed interface CallEnd {
-    data object Local : CallEnd
-    data object Remote : CallEnd
-    data object Telecom : CallEnd
-    data object Missed : CallEnd
-    data object Failed : CallEnd
-}
-
 internal data class NativeCallRoute(val id: String, val name: CharSequence)
 
 /** A single-use mailbox. Stale intents and callbacks cannot act on a replacement call. */
@@ -81,7 +73,7 @@ internal class NativeCallStateRepository @Inject constructor() {
 
     fun disconnect(repository: NativeCallRepository): InterruptedCall? {
         val call = current.value?.takeIf { it.repository === repository } ?: return null
-        val ringing = call.end.complete(CallEnd.Remote) &&
+        val ringing = call.end.complete(CallEnd.Remote()) &&
             call.phase == NativeCallPhase.Ringing &&
             !call.answer.isCompleted
         return InterruptedCall(call.invitation, call.deadline.takeIf { ringing })

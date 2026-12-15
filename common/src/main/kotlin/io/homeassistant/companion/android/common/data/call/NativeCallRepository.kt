@@ -62,8 +62,8 @@ class NativeCallRepository internal constructor(
     }
 
     /** Reserve the invitation for the device that answered. */
-    suspend fun answer(invitation: NativeCallInvitation): Boolean =
-        command(invitation, "answer").matches(invitation, "connecting")
+    suspend fun answer(invitation: NativeCallInvitation): NativeCallAnswer =
+        command(invitation, "answer").answerResult(invitation)
 
     /** Confirm that the server adopted this connection before enabling either audio direction. */
     suspend fun ready(invitation: NativeCallInvitation): Boolean =

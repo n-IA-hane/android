@@ -39,7 +39,7 @@ class NativeCallStateTest {
         assertFalse(call.end.isCompleted)
         assertNull(owner.find(invitation.copy(bindingId = "previous")))
         owner.disconnect(repository)
-        assertEquals(CallEnd.Remote, call.end.await())
+        assertEquals(CallEnd.Remote(), call.end.await())
         assertFalse(call.answerFrom(AnswerSource.Notification))
     }
 
@@ -52,10 +52,10 @@ class NativeCallStateTest {
 
     @Test
     fun `Given a cancelled or expired call when an answer arrives then ignore it`() = runTest {
-        assertTrue(call.end.complete(CallEnd.Remote))
+        assertTrue(call.end.complete(CallEnd.Remote()))
         assertFalse(call.end.complete(CallEnd.Local))
         assertFalse(call.answerFrom(AnswerSource.Telecom))
-        assertEquals(CallEnd.Remote, call.end.await())
+        assertEquals(CallEnd.Remote(), call.end.await())
         val expired = NativeCallState(invitation, description.copy(deadline = TimeSource.Monotonic.markNow()), repository)
         assertFalse(expired.answerFrom(AnswerSource.Notification))
     }

@@ -84,6 +84,7 @@ internal class NativeCallService : LifecycleService() {
     }
 
     private fun publish(call: NativeCallState) {
+        if (call.end.isCompleted) return
         val notification = callNotification(this, call)
         if (SdkVersion.isAtLeast(Build.VERSION_CODES.Q)) {
             var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
@@ -111,7 +112,7 @@ internal class NativeCallService : LifecycleService() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             withContext(NonCancellable) {
                 try {
-                    if (call.end.await() != CallEnd.Remote) finishProvider(call)
+                    if (call.end.await() !is CallEnd.Remote) finishProvider(call)
                 } finally {
                     // Request shutdown before releasing the slot to an overlapping replay.
                     stopSelf()
@@ -206,15 +207,15 @@ internal class NativeCallService : LifecycleService() {
             call.end.complete(CallEnd.Missed)
             return
         }
-        if (!confirmAnswer(call, control, source)) return
+        if (!permitted(call) || call.end.isCompleted) return
         ringtone?.stop()
         call.phase = NativeCallPhase.Connecting
+        if (!call.end.acceptReservation(call.repository.answer(call.invitation))) return
+        if (!confirmAnswer(call, control, source)) return
         publish(call)
-        if (call.repository.answer(call.invitation) && !call.end.isCompleted && permitted(call)) {
-            audio.run(call) {
-                call.phase = NativeCallPhase.Active
-                publish(call)
-            }
+        audio.run(call) {
+            call.phase = NativeCallPhase.Active
+            publish(call)
         }
     }
 
@@ -223,7 +224,7 @@ internal class NativeCallService : LifecycleService() {
         control: CallControlScope,
         source: AnswerSource,
     ): Boolean {
-        if (call.end.isCompleted || !permitted(call)) return false
+        if (!permitted(call) || call.end.isCompleted) return false
         val accepted = source == AnswerSource.Telecom ||
             control.answer(CallAttributesCompat.CALL_TYPE_AUDIO_CALL) is CallControlResult.Success
         return accepted && !call.end.isCompleted
@@ -264,11 +265,4 @@ internal class NativeCallService : LifecycleService() {
                         .appendPath(call.presentationId).build(),
                 )
     }
-}
-
-private fun CallEnd.toDisconnectCause() = when (this) {
-    CallEnd.Local, CallEnd.Telecom -> DisconnectCause.LOCAL
-    CallEnd.Remote -> DisconnectCause.REMOTE
-    CallEnd.Missed -> DisconnectCause.MISSED
-    CallEnd.Failed -> DisconnectCause.LOCAL
 }

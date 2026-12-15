@@ -1,5 +1,6 @@
 package io.homeassistant.companion.android.common.data.call
 
+import java.io.IOException
 import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -24,11 +25,54 @@ data class NativeCallInvitation(val serverId: Int, val callId: String, val bindi
 /** A live caller and a local monotonic deadline anchored to the start of the authenticated get. */
 data class NativeCallDescription(val caller: String, val deadline: ComparableTimeMark)
 
+/** Final outcome shared by authenticated end events and late answer replies. */
+sealed interface NativeCallEndReason {
+    data object AnsweredElsewhere : NativeCallEndReason
+    data object DeclinedElsewhere : NativeCallEndReason
+    data object Timeout : NativeCallEndReason
+    data object Cancelled : NativeCallEndReason
+    data object Failed : NativeCallEndReason
+    data object Declined : NativeCallEndReason
+    data object Busy : NativeCallEndReason
+    data object Hangup : NativeCallEndReason
+    data object Revoked : NativeCallEndReason
+    data object Unknown : NativeCallEndReason
+}
+
+private fun JsonObject.endReason() = when (string("reason")) {
+    "answered_elsewhere" -> NativeCallEndReason.AnsweredElsewhere
+    "declined_elsewhere" -> NativeCallEndReason.DeclinedElsewhere
+    "timeout" -> NativeCallEndReason.Timeout
+    "cancelled" -> NativeCallEndReason.Cancelled
+    "failed" -> NativeCallEndReason.Failed
+    "declined" -> NativeCallEndReason.Declined
+    "busy" -> NativeCallEndReason.Busy
+    "hangup" -> NativeCallEndReason.Hangup
+    "revoked" -> NativeCallEndReason.Revoked
+    else -> NativeCallEndReason.Unknown
+}
+
+/** Only a successful reservation permits media negotiation. */
+sealed interface NativeCallAnswer {
+    data object Reserved : NativeCallAnswer
+    data class Ended(val reason: NativeCallEndReason) : NativeCallAnswer
+}
+
+internal fun JsonObject.answerResult(invitation: NativeCallInvitation): NativeCallAnswer = when {
+    matches(invitation, "connecting") -> NativeCallAnswer.Reserved
+    string("state") == "ended" && ("invitation_id" !in this || string("invitation_id") == invitation.callId) ->
+        NativeCallAnswer.Ended(endReason())
+    else -> throw IOException("Invalid call reservation")
+}
+
 /** Events from one authenticated server and one negotiated subscription. */
 sealed interface NativeCallEvent {
     data class Bound(val serverId: Int, val registrationKey: String?, val bindingDigest: String) : NativeCallEvent
     data class Start(val invitation: NativeCallInvitation, val expiresAtMs: Long) : NativeCallEvent
-    data class End(val invitation: NativeCallInvitation) : NativeCallEvent
+    data class End(
+        val invitation: NativeCallInvitation,
+        val reason: NativeCallEndReason = NativeCallEndReason.Unknown,
+    ) : NativeCallEvent
     data class Notification(val message: String) : NativeCallEvent
 }
 
@@ -74,7 +118,7 @@ internal class NativeCallEvents(private val serverId: Int, private val registrat
         val id = event.string("invitation_id")?.takeIf(UUID::matches) ?: return null
         val invitation = NativeCallInvitation(serverId, id, binding)
         val result = when (event.string("kind")) {
-            "end" -> if (recent[id] != false) NativeCallEvent.End(invitation) else null
+            "end" -> if (recent[id] != false) NativeCallEvent.End(invitation, event.endReason()) else null
             // Validate the wire timestamp only. The server and phone clocks can differ in either direction.
             "start" -> event.number("expires_at_ms")
                 ?.takeIf { id !in recent && it in 1..MAX_SAFE_INTEGER }

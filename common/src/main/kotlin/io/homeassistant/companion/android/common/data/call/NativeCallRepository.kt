@@ -42,7 +42,7 @@ class NativeCallRepository internal constructor(
             "versions" to listOf(VERSION),
             "capabilities" to CAPABILITIES,
         )
-        val events = NativeCallEvents(server.id)
+        val events = NativeCallEvents(server.id, server.callRegistrationKey())
         val channel = core.subscribeOn(session, request, ::negotiated)
             .retryWhen { error, attempt ->
                 error is UnknownSubscriptionException && attempt == 0L && core.awaitCallSupport(session, webhook)

@@ -1,7 +1,10 @@
 package io.homeassistant.companion.android.common.data.integration.impl
 
+import io.homeassistant.companion.android.common.BuildConfig
 import io.homeassistant.companion.android.common.data.HomeAssistantVersion
 import io.homeassistant.companion.android.common.data.LocalStorage
+import io.homeassistant.companion.android.common.data.call.NativeCallEvent
+import io.homeassistant.companion.android.common.data.call.callRegistrationKey
 import io.homeassistant.companion.android.common.data.integration.DeviceRegistration
 import io.homeassistant.companion.android.common.data.integration.Entity
 import io.homeassistant.companion.android.common.data.integration.EntityChange
@@ -10,6 +13,7 @@ import io.homeassistant.companion.android.common.data.integration.IntegrationExc
 import io.homeassistant.companion.android.common.data.integration.IntegrationRepository
 import io.homeassistant.companion.android.common.data.integration.impl.IntegrationRepositoryImpl.Companion.PREF_ASK_NOTIFICATION_PERMISSION
 import io.homeassistant.companion.android.common.data.integration.impl.entities.EntityResponse
+import io.homeassistant.companion.android.common.data.integration.impl.entities.RegisterDeviceRequest
 import io.homeassistant.companion.android.common.data.servers.ServerConnectionStateProvider
 import io.homeassistant.companion.android.common.data.servers.ServerManager
 import io.homeassistant.companion.android.common.data.servers.UrlState
@@ -19,6 +23,8 @@ import io.homeassistant.companion.android.common.data.websocket.impl.entities.Co
 import io.homeassistant.companion.android.common.data.websocket.impl.entities.CompressedStateDiff
 import io.homeassistant.companion.android.common.data.websocket.impl.entities.StateChangedEvent
 import io.homeassistant.companion.android.common.data.websocket.impl.entities.TriggerEvent
+import io.homeassistant.companion.android.common.util.MessagingToken
+import io.homeassistant.companion.android.common.util.kotlinJsonMapper
 import io.homeassistant.companion.android.database.server.Server
 import io.homeassistant.companion.android.database.server.ServerConnectionInfo
 import io.mockk.Runs
@@ -27,6 +33,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.spyk
 import java.io.IOException
 import java.time.LocalDateTime
@@ -36,6 +43,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -77,8 +86,65 @@ class IntegrationRepositoryImplTest {
     }
 
     @Test
+    fun `Given an approved binding when the account or webhook changes then require another hello`() = runTest {
+        val storage = mutableMapOf<String, Any?>()
+        coEvery { localStorage.putString(any(), any()) } answers { storage[firstArg()] = secondArg<String?>() }
+        coEvery { localStorage.getString(any()) } answers { storage[firstArg()] as? String }
+        coEvery { localStorage.putBoolean(any(), any()) } answers { storage[firstArg()] = secondArg<Boolean>() }
+        coEvery { localStorage.getBoolean(any()) } answers { storage[firstArg()] == true }
+        coEvery { localStorage.getBooleanOrNull(any()) } answers { storage[firstArg()] as? Boolean }
+        coEvery { localStorage.remove(any()) } answers { storage.remove(firstArg()) }
+        every { server.id } returns serverID
+        every { server.user.id } returns "owner"
+        every { serverConnection.webhookId } returns "registration"
+        val binding = NativeCallEvent.Bound(serverID, server.callRegistrationKey(), "fingerprint")
+        repository.rememberCallBinding(binding)
+        assertFalse(repository.matchesCallBinding("fingerprint"))
+        repository.setNativeCalls(true)
+        repository.rememberCallBinding(binding)
+        assertTrue(repository.matchesCallBinding("fingerprint"))
+        assertFalse(repository.matchesCallBinding("other"))
+        assertFalse(storage.values.filterIsInstance<String>().any { it.contains("registration") || it.contains("owner") })
+        every { server.user.id } returns "another"
+        repository.rememberCallBinding(binding)
+        assertFalse(repository.matchesCallBinding("fingerprint"))
+        every { server.user.id } returns "owner"
+        every { serverConnection.webhookId } returns "new-registration"
+        assertFalse(repository.matchesCallBinding("fingerprint"))
+        val fresh = NativeCallEvent.Bound(serverID, server.callRegistrationKey(), "new-fingerprint")
+        repository.rememberCallBinding(fresh)
+        assertTrue(repository.matchesCallBinding("new-fingerprint"))
+        repository.setNativeCalls(false)
+        repository.setNativeCalls(true)
+        assertFalse(repository.matchesCallBinding("new-fingerprint"))
+        repository.rememberCallBinding(fresh)
+        repository.setTrusted(false)
+        repository.setTrusted(true)
+        repository.setNativeCalls(true)
+        assertFalse(repository.matchesCallBinding("new-fingerprint"))
+    }
+
+    @Test
+    fun `Given a Firebase token when registering with Home Assistant then use mobile app data`() = runTest {
+        coEvery { localStorage.getString(any()) } returns null
+        coEvery { serverManager.authenticationRepository(serverID).buildBearerToken() } returns "authorization"
+        val registration = slot<RegisterDeviceRequest>()
+        coEvery { integrationService.registerDevice(any(), any(), capture(registration)) } throws IOException("stop")
+        runCatching { repository.registerDevice(DeviceRegistration(pushToken = MessagingToken("test-token"))) }
+        val payload = kotlinJsonMapper.encodeToJsonElement(registration.captured).jsonObject
+        val data = payload.getValue("app_data").jsonObject
+        assertEquals(JsonPrimitive("test-token"), data["push_token"])
+        assertEquals(JsonPrimitive(BuildConfig.PUSH_URL), data["push_url"])
+        if (BuildConfig.COMPANION_CALL_WAKE) {
+            assertTrue(BuildConfig.PUSH_URL.toHttpUrl().host.endsWith(".invalid"))
+            assertTrue(BuildConfig.RATE_LIMIT_URL.toHttpUrl().host.endsWith(".invalid"))
+        }
+    }
+
+    @Test
     fun `Given two servers when opting in then only the trusted server may receive calls`() = runTest {
         val values = mutableMapOf<String, Boolean>()
+        coEvery { localStorage.remove(any()) } returns Unit
         coEvery { localStorage.putBoolean(any(), any()) } answers { values[firstArg()] = secondArg() }
         coEvery { localStorage.getBoolean(any()) } answers { values[firstArg()] == true }
         coEvery { localStorage.getBooleanOrNull(any()) } answers { values[firstArg()] }

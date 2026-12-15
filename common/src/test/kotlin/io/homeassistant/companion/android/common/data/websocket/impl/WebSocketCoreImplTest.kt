@@ -222,6 +222,48 @@ class WebSocketCoreImplTest {
         }
     }
 
+    @Test
+    fun `Given a disconnected Local Push subscription when two wakes arrive then recover just once before backoff`() = runTest {
+        setupServer()
+        prepareAuthenticationAnswer()
+        mockResultSuccessForId(2)
+        mockResultSuccessForId(4)
+        assertFalse(webSocketCore.resumeLocalPush())
+        verify(exactly = 0) { mockOkHttpClient.newWebSocket(any(), any()) }
+        webSocketCore.subscribeTo<Map<String, Any>>("mobile_app/push_notification_channel").test {
+            runCurrent()
+            assertFalse(webSocketCore.resumeLocalPush())
+            closeConnection()
+            runCurrent()
+            assertEquals(WebSocketState.Inactive, webSocketCore.getConnectionState())
+            assertTrue(webSocketCore.resumeLocalPush())
+            assertFalse(webSocketCore.resumeLocalPush())
+            runCurrent()
+            assertEquals(WebSocketState.Active, webSocketCore.getConnectionState())
+            assertEquals(0L, testScheduler.currentTime)
+            advanceTimeBy(11_000)
+            verify(exactly = 2) { mockOkHttpClient.newWebSocket(any(), any()) }
+            verify(exactly = 2) { mockConnection.send(match<String> { it.contains("mobile_app/push_notification_channel") }) }
+            closeConnection()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `Given only unrelated subscriptions when a wake arrives then no early reconnect`() = runTest {
+        setupServer()
+        prepareAuthenticationAnswer()
+        mockResultSuccessForId(2)
+        webSocketCore.subscribeTo<StateChangedEvent>(SUBSCRIBE_TYPE_SUBSCRIBE_EVENTS).test {
+            runCurrent()
+            closeConnection()
+            runCurrent()
+            assertFalse(webSocketCore.resumeLocalPush())
+            verify(exactly = 1) { mockOkHttpClient.newWebSocket(any(), any()) }
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     private suspend fun TestScope.callChannel(): NativeCallRepository {
         setupServer(webhookId = "registration")
         prepareAuthenticationAnswer()
@@ -264,6 +306,7 @@ class WebSocketCoreImplTest {
                 mockConnection,
                 """{"id":3,"type":"result","success":true,"result":{"integration_loaded":true}}""",
             )
+            assertTrue(awaitItem() is NativeCallEvent.Bound)
             assertEquals(NativeCallEvent.Notification("Ready"), awaitItem())
             verify(exactly = 2) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
             closeConnection()
@@ -416,6 +459,7 @@ class WebSocketCoreImplTest {
         }
         channel.events().test {
             establishSubscription()
+            assertTrue(awaitItem() is NativeCallEvent.Bound)
             val start = awaitItem() as NativeCallEvent.Start
             assertEquals(expiresAtMs, start.expiresAtMs)
             val deadline = time.markNow() + remainingMs.milliseconds

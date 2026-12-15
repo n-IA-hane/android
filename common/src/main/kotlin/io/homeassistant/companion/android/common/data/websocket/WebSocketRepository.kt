@@ -41,6 +41,9 @@ interface WebSocketRepository {
     /** A fresh call channel for each authenticated connection, or null while disconnected. */
     fun nativeCallSessions(): Flow<NativeCallRepository?>
 
+    /** Return true only if this request started recovery of a disconnected Local Push subscription. */
+    suspend fun resumeLocalPush(): Boolean
+
     fun getConnectionState(): WebSocketState
     fun shutdown()
     suspend fun sendPing(): Boolean

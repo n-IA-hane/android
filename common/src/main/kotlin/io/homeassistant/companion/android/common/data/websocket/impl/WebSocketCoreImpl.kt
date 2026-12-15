@@ -2,6 +2,7 @@ package io.homeassistant.companion.android.common.data.websocket.impl
 
 import androidx.annotation.GuardedBy
 import androidx.annotation.VisibleForTesting
+import io.homeassistant.companion.android.common.BuildConfig
 import io.homeassistant.companion.android.common.data.HomeAssistantApis.Companion.USER_AGENT
 import io.homeassistant.companion.android.common.data.HomeAssistantApis.Companion.USER_AGENT_STRING
 import io.homeassistant.companion.android.common.data.servers.ServerManager
@@ -19,6 +20,7 @@ import io.homeassistant.companion.android.common.data.websocket.impl.WebSocketCo
 import io.homeassistant.companion.android.common.data.websocket.impl.WebSocketConstants.EVENT_STATE_CHANGED
 import io.homeassistant.companion.android.common.data.websocket.impl.WebSocketConstants.SUBSCRIBE_TYPE_ASSIST_PIPELINE_RUN
 import io.homeassistant.companion.android.common.data.websocket.impl.WebSocketConstants.SUBSCRIBE_TYPE_CAMERA_WEBRTC_OFFER
+import io.homeassistant.companion.android.common.data.websocket.impl.WebSocketConstants.SUBSCRIBE_TYPE_PUSH_NOTIFICATION_CHANNEL
 import io.homeassistant.companion.android.common.data.websocket.impl.WebSocketConstants.SUBSCRIBE_TYPE_RENDER_TEMPLATE
 import io.homeassistant.companion.android.common.data.websocket.impl.WebSocketConstants.SUBSCRIBE_TYPE_SUBSCRIBE_ENTITIES
 import io.homeassistant.companion.android.common.data.websocket.impl.WebSocketConstants.SUBSCRIBE_TYPE_SUBSCRIBE_TRIGGER
@@ -256,7 +258,9 @@ internal class WebSocketCoreImpl(
                 if (command.sendCompleted.isCancelled) return
                 val id = id.getAndIncrement()
                 val outbound = command.request.message.plus("id" to id)
-                if (required == null) Timber.d("Sending message $id: ${sensitive { outbound.toString() }}")
+                if (required == null && !BuildConfig.COMPANION_CALL_WAKE) {
+                    Timber.d("Sending message $id: ${sensitive { outbound.toString() }}")
+                }
                 activeMessages[id] = command.toActiveMessage()
                 val result = socket.send(
                     kotlinJsonMapper.encodeToString(MapAnySerializer, outbound),
@@ -310,6 +314,20 @@ internal class WebSocketCoreImpl(
                 current.job.join()
                 connectedMutex.withLock { connection ?: startConnection() }.awaitAuthentication()
             }
+        }
+    }
+
+    override suspend fun resumeLocalPush(): Boolean = connectedMutex.withLock {
+        val waiting = activeMessages.values.any {
+            it is ActiveMessage.Subscription.Shared &&
+                it.request.message["type"] == SUBSCRIBE_TYPE_PUSH_NOTIFICATION_CHANNEL
+        }
+        // Share the normal reconnect loop and its restoration. A concurrent trigger must not replace it.
+        if (!waiting || connection != null || lastConnectionEnd == ConnectionEndReason.AuthInvalid) {
+            false
+        } else {
+            startConnection()
+            true
         }
     }
 

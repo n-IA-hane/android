@@ -5,8 +5,18 @@ plugins {
     alias(libs.plugins.homeassistant.android.compose)
 }
 
-val homeAssistantAndroidPushUrl = providers.gradleProperty("homeAssistantAndroidPushUrl").get()
-val homeAssistantAndroidRateLimitUrl = providers.gradleProperty("homeAssistantAndroidRateLimitUrl").get()
+// Private Firebase projects must never register their tokens with the public push gateways.
+val companionCallWake = providers.gradleProperty("companionCallWake").orNull.toBoolean()
+val homeAssistantAndroidPushUrl = if (companionCallWake) {
+    "https://companion-lab.invalid/push"
+} else {
+    providers.gradleProperty("homeAssistantAndroidPushUrl").get()
+}
+val homeAssistantAndroidRateLimitUrl = if (companionCallWake) {
+    "https://companion-lab.invalid/limits"
+} else {
+    providers.gradleProperty("homeAssistantAndroidRateLimitUrl").get()
+}
 
 val versionName = project.version.toString()
 val versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
@@ -15,6 +25,7 @@ android {
     namespace = "io.homeassistant.companion.android.common"
 
     defaultConfig {
+        buildConfigField("boolean", "COMPANION_CALL_WAKE", companionCallWake.toString())
         buildConfigField("String", "PUSH_URL", "\"$homeAssistantAndroidPushUrl\"")
         buildConfigField("String", "RATE_LIMIT_URL", "\"$homeAssistantAndroidRateLimitUrl\"")
         buildConfigField("String", "VERSION_NAME", "\"$versionName-$versionCode\"")

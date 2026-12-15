@@ -76,7 +76,8 @@ class HomeAssistantApis @Inject constructor(
 
     private suspend fun configureOkHttpClient(): OkHttpClient.Builder = withContext(Dispatchers.Default) {
         val builder = OkHttpClient.Builder()
-        if (BuildConfig.DEBUG) {
+        // Mobile App registration sends the private project token in the request body.
+        if (BuildConfig.DEBUG && !BuildConfig.COMPANION_CALL_WAKE) {
             builder.addInterceptor(
                 HttpLoggingInterceptor().apply {
                     level = HttpLoggingInterceptor.Level.BODY

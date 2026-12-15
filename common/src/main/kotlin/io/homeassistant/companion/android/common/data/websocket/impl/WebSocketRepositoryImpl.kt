@@ -117,6 +117,8 @@ class WebSocketRepositoryImpl internal constructor(
         return webSocketCore.shutdown()
     }
 
+    override suspend fun resumeLocalPush(): Boolean = webSocketCore.resumeLocalPush()
+
     override suspend fun sendPing(): Boolean = webSocketCore.ping()
 
     override suspend fun getConfig(): GetConfigResponse? {

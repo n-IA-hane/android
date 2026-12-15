@@ -6,6 +6,8 @@ import dagger.assisted.AssistedInject
 import io.homeassistant.companion.android.common.BuildConfig
 import io.homeassistant.companion.android.common.data.HomeAssistantVersion
 import io.homeassistant.companion.android.common.data.LocalStorage
+import io.homeassistant.companion.android.common.data.call.NativeCallEvent
+import io.homeassistant.companion.android.common.data.call.callRegistrationKey
 import io.homeassistant.companion.android.common.data.integration.Action
 import io.homeassistant.companion.android.common.data.integration.DeviceRegistration
 import io.homeassistant.companion.android.common.data.integration.Entity
@@ -68,6 +70,8 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.HttpUrl
@@ -109,6 +113,7 @@ class IntegrationRepositoryImpl @AssistedInject constructor(
         private const val PREF_SESSION_EXPIRE = "session_expire"
         private const val PREF_TRUSTED = "trusted"
         private const val PREF_NATIVE_CALLS = "native_calls"
+        private const val PREF_CALL_BINDING = "native_call_binding"
         private const val PREF_SEC_WARNING_NEXT = "sec_warning_last"
         private const val PREF_LAST_USED_PIPELINE_ID = "last_used_pipeline"
         private const val PREF_LAST_USED_PIPELINE_STT = "last_used_pipeline_stt"
@@ -127,6 +132,7 @@ class IntegrationRepositoryImpl @AssistedInject constructor(
 
     private suspend fun connectionStateProvider() = serverManager.connectionStateProvider(serverId)
 
+    private val callConsent = Mutex()
     private var appActive = false
 
     override suspend fun registerDevice(deviceRegistration: DeviceRegistration) {
@@ -254,7 +260,10 @@ class IntegrationRepositoryImpl @AssistedInject constructor(
         localStorage.remove("${serverId}_$PREF_CHECK_SENSOR_REGISTRATION_NEXT")
         localStorage.remove("${serverId}_$PREF_SESSION_TIMEOUT")
         localStorage.remove("${serverId}_$PREF_SESSION_EXPIRE")
-        localStorage.remove("${serverId}_$PREF_NATIVE_CALLS")
+        callConsent.withLock {
+            localStorage.remove("${serverId}_$PREF_NATIVE_CALLS")
+            localStorage.remove("${serverId}_$PREF_CALL_BINDING")
+        }
         localStorage.remove("${serverId}_$PREF_TRUSTED")
         localStorage.remove("${serverId}_$PREF_SEC_WARNING_NEXT")
         localStorage.remove("${serverId}_$PREF_LAST_USED_PIPELINE_ID")
@@ -377,8 +386,25 @@ class IntegrationRepositoryImpl @AssistedInject constructor(
             acceptsNativeCalls()
         }
 
-    override suspend fun setNativeCalls(enabled: Boolean) {
-        localStorage.putBoolean("${serverId}_$PREF_NATIVE_CALLS", enabled && isTrusted())
+    override suspend fun setNativeCalls(enabled: Boolean) = callConsent.withLock {
+        val approved = enabled && isTrusted()
+        localStorage.putBoolean("${serverId}_$PREF_NATIVE_CALLS", approved)
+        if (!approved) localStorage.remove("${serverId}_$PREF_CALL_BINDING")
+    }
+
+    override suspend fun rememberCallBinding(binding: NativeCallEvent.Bound) = callConsent.withLock {
+        // A delayed hello cannot authorize an account that replaced the original registration.
+        val expected = binding.registrationKey
+        val sameServer = binding.serverId == serverId && expected != null
+        if (sameServer && acceptsNativeCalls() && expected == server().callRegistrationKey()) {
+            localStorage.putString("${serverId}_$PREF_CALL_BINDING", "$expected:${binding.bindingDigest}")
+        }
+    }
+
+    override suspend fun matchesCallBinding(bindingDigest: String): Boolean = callConsent.withLock {
+        val saved = localStorage.getString("${serverId}_$PREF_CALL_BINDING")
+        val key = server().callRegistrationKey()
+        key != null && saved == "$key:$bindingDigest" && acceptsNativeCalls()
     }
 
     override suspend fun getNotificationRateLimits(): RateLimitResponse {

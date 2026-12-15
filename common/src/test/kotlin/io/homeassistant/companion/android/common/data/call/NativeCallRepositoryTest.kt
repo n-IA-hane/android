@@ -56,6 +56,7 @@ class NativeCallRepositoryTest {
         val server = mockk<Server> {
             every { id } returns 42
             every { connection.webhookId } returns "registration"
+            every { user.id } returns "owner"
         }
         coEvery { core.server() } returns server
         val request = slot<Map<String, Any?>>()
@@ -68,6 +69,7 @@ class NativeCallRepositoryTest {
             vectors.getValue("start").jsonObject,
         )
         repository.events().test {
+            assertEquals(server.callRegistrationKey(), (awaitItem() as NativeCallEvent.Bound).registrationKey)
             assertEquals(NativeCallEvent.Notification("Hello"), awaitItem())
             assertEquals(42, (awaitItem() as NativeCallEvent.Start).invitation.serverId)
             awaitComplete()

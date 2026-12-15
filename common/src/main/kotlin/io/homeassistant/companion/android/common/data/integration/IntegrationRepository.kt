@@ -1,6 +1,7 @@
 package io.homeassistant.companion.android.common.data.integration
 
 import io.homeassistant.companion.android.common.data.LocalStorage
+import io.homeassistant.companion.android.common.data.call.NativeCallEvent
 import io.homeassistant.companion.android.common.data.integration.impl.IntegrationRepositoryImpl
 import io.homeassistant.companion.android.common.data.integration.impl.IntegrationService
 import io.homeassistant.companion.android.common.data.integration.impl.entities.RateLimitResponse
@@ -81,6 +82,12 @@ interface IntegrationRepository {
 
     /** Enable or withdraw incoming calls on this server. */
     suspend fun setNativeCalls(enabled: Boolean)
+
+    /** Associate an accepted call subscription with the current user and registration. */
+    suspend fun rememberCallBinding(binding: NativeCallEvent.Bound)
+
+    /** Return true only if consent and the authenticated registration still match the binding. */
+    suspend fun matchesCallBinding(bindingDigest: String): Boolean
 
     suspend fun shouldNotifySecurityWarning(): Boolean
 

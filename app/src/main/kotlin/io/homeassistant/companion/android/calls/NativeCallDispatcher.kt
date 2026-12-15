@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import androidx.annotation.RequiresApi
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.homeassistant.companion.android.BuildConfig
+import io.homeassistant.companion.android.common.BuildConfig as commonBuildConfig
 import io.homeassistant.companion.android.common.data.call.NativeCallDescription
 import io.homeassistant.companion.android.common.data.call.NativeCallEvent
 import io.homeassistant.companion.android.common.data.call.NativeCallInvitation
@@ -75,6 +77,10 @@ class NativeCallDispatcher @Inject internal constructor(
             repository.events().collect { event ->
                 pending.entries.removeAll { it.value.isCompleted }
                 when (event) {
+                    is NativeCallEvent.Bound -> if (commonBuildConfig.COMPANION_CALL_WAKE) {
+                        serverManager.integrationRepository(event.serverId).rememberCallBinding(event)
+                        if (BuildConfig.DEBUG) Timber.d("Companion call subscription confirmed")
+                    }
                     is NativeCallEvent.Notification -> notify(event.message)
                     is NativeCallEvent.End -> {
                         pending.remove(event.invitation)?.cancelAndJoin()

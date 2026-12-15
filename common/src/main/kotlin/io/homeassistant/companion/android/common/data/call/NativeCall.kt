@@ -13,7 +13,7 @@ internal const val VERSION = 1
 internal val CAPABILITIES = listOf("notify", "calls.audio")
 private val UUID = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 private val MAX_RING = 90.seconds
-private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
+internal const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
 private const val RECENT_INVITATIONS = 256
 private const val MAX_MESSAGE_LENGTH = 4096
 private const val MAX_CALLER_LENGTH = 256
@@ -26,6 +26,7 @@ data class NativeCallDescription(val caller: String, val deadline: ComparableTim
 
 /** Events from one authenticated server and one negotiated subscription. */
 sealed interface NativeCallEvent {
+    data class Bound(val serverId: Int, val registrationKey: String?, val bindingDigest: String) : NativeCallEvent
     data class Start(val invitation: NativeCallInvitation, val expiresAtMs: Long) : NativeCallEvent
     data class End(val invitation: NativeCallInvitation) : NativeCallEvent
     data class Notification(val message: String) : NativeCallEvent
@@ -48,7 +49,7 @@ private fun JsonObject.isBoundTo(binding: String): Boolean {
 }
 
 /** A terminal event wins over a late or duplicate start, even if the invitation never rang locally. */
-internal class NativeCallEvents(private val serverId: Int) {
+internal class NativeCallEvents(private val serverId: Int, private val registrationKey: String? = null) {
     private var bindingId: String? = null
     private val recent = linkedMapOf<String, Boolean>()
 
@@ -58,7 +59,7 @@ internal class NativeCallEvents(private val serverId: Int) {
         return when {
             type == "hello" -> {
                 bindingId = event.string("binding_id")?.takeIf { UUID.matches(it) && negotiated(event) }
-                null
+                bindingId?.let { NativeCallEvent.Bound(serverId, registrationKey, bindingDigest(it)) }
             }
             binding == null || !event.isBoundTo(binding) -> null
             type == "notification" -> event.string("message")

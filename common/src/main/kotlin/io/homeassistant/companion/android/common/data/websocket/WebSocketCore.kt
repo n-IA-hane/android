@@ -50,6 +50,9 @@ internal interface WebSocketCore {
      */
     fun getConnectionState(): WebSocketState
 
+    /** Start a pending Local Push reconnection early if no connection is already in progress. */
+    suspend fun resumeLocalPush(): Boolean
+
     /**
      * Sends a message over the WebSocket connection and waits for a response.
      *

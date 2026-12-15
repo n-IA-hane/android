@@ -10,6 +10,7 @@ import io.homeassistant.companion.android.common.data.websocket.HAWebSocketExcep
 import io.homeassistant.companion.android.common.data.websocket.SubscriptionReconnectPolicy
 import io.homeassistant.companion.android.common.data.websocket.WebSocketCore
 import io.homeassistant.companion.android.common.data.websocket.WebSocketRequest
+import io.homeassistant.companion.android.common.data.websocket.WebSocketSession
 import io.homeassistant.companion.android.common.data.websocket.WebSocketState
 import io.homeassistant.companion.android.common.data.websocket.impl.WebSocketConstants.EVENT_AREA_REGISTRY_UPDATED
 import io.homeassistant.companion.android.common.data.websocket.impl.WebSocketConstants.EVENT_DEVICE_REGISTRY_UPDATED
@@ -77,6 +78,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.consumeAsFlow
@@ -178,6 +180,8 @@ internal class WebSocketCoreImpl(
     @Volatile
     private var connection: Connection? = null
 
+    override val sessions = MutableStateFlow<WebSocketSession?>(null)
+
     /**
      * How the last connection ended, null when none ended yet or since a new one started.
      *
@@ -236,8 +240,10 @@ internal class WebSocketCoreImpl(
      *                to indicate success or failure for sending.
      */
     private fun processSendCommand(command: Command<*>) {
-        val socket = connection?.openSocket
-        if (socket == null) {
+        val current = connection
+        val socket = current?.openSocket
+        val required = (command as? Command.WithAnswer)?.request?.session
+        if (socket == null || (required != null && required !== current.session)) {
             command.sendCompleted.completeExceptionally(
                 HAWebSocketException("No connection to send the message to"),
             )
@@ -249,7 +255,7 @@ internal class WebSocketCoreImpl(
                 if (command.sendCompleted.isCancelled) return
                 val id = id.getAndIncrement()
                 val outbound = command.request.message.plus("id" to id)
-                Timber.d("Sending message $id: ${sensitive { outbound.toString() }}")
+                if (required == null) Timber.d("Sending message $id: ${sensitive { outbound.toString() }}")
                 activeMessages[id] = command.toActiveMessage()
                 val result = socket.send(
                     kotlinJsonMapper.encodeToString(MapAnySerializer, outbound),
@@ -263,7 +269,7 @@ internal class WebSocketCoreImpl(
                     // may accept a subscription that has no collector
                     activeMessages.remove(id)
                     if (command is Command.WithAnswer.Subscription) {
-                        wsScope.launch { unsubscribeEvents(id) }
+                        wsScope.launch { unsubscribeEvents(id, required) }
                     }
                 }
             }
@@ -423,7 +429,10 @@ internal class WebSocketCoreImpl(
         // everything tracked now comes from a previous socket
         val leftover = activeMessages.filterValues { it is ActiveMessage.Subscription }.keys
         // Not seen by anyone when the connection was closed in the meantime: it is not current anymore
-        running.onAuthenticated(socket)
+        connectedMutex.withLock {
+            running.onAuthenticated(socket)
+            if (connection === running) sessions.value = running.session
+        }
         // Ends with the socket: the next one starts a new restoration with a fresh snapshot
         val restoration = launch { restoreSubscriptions(socket, leftover) }
         try {
@@ -554,12 +563,19 @@ internal class WebSocketCoreImpl(
         val events = when (reconnectPolicy) {
             SubscriptionReconnectPolicy.Resubscribe -> sharedSubscriptionEvents(subscribeMessage, timeout)
             // Its Flow is collected once, so the subscription is never one that already exists
-            SubscriptionReconnectPolicy.Complete -> completingSubscriptionEvents(subscribeMessage)
+            SubscriptionReconnectPolicy.Complete -> completingSubscriptionEvents(WebSocketRequest(subscribeMessage))
         }
         // The events are decoded from the type of the subscription, which the caller knows the events of
         @Suppress("UNCHECKED_CAST")
         return events as Flow<T>
     }
+
+    override fun subscribeOn(
+        session: WebSocketSession,
+        message: Map<String, Any?>,
+        accepts: (JsonElement?) -> Boolean,
+    ): Flow<JsonObject> = completingSubscriptionEvents(WebSocketRequest(message, session = session), accepts)
+        .map { it as JsonObject }
 
     override suspend fun <T : Any> firstEventOf(type: String, data: Map<String, Any?>): T? {
         // Never shared and not restored: the event is the answer to this one request
@@ -610,7 +626,7 @@ internal class WebSocketCoreImpl(
     private suspend fun connectAndSend(command: Command.WithAnswer): Long? {
         pendingSends.incrementAndGet()
         try {
-            if (!connect()) {
+            if (command.request.session == null && !connect()) {
                 Timber.w("Unable to send message, not connected: ${sensitive { command.request.toString() }}")
                 return null
             }
@@ -729,18 +745,21 @@ internal class WebSocketCoreImpl(
      * emits the events of that subscription until the collector leaves or the connection is lost.
      * Completes without any event when the subscription cannot be established.
      */
-    private fun completingSubscriptionEvents(subscribeMessage: Map<String, Any?>): Flow<Any> = channelFlow {
+    private fun completingSubscriptionEvents(
+        request: WebSocketRequest,
+        accepts: (JsonElement?) -> Boolean = { true },
+    ): Flow<Any> = channelFlow {
         // Unlimited so that delivering an event never suspends the inbound message queue, see handleEvent
         val channel = Channel<Any>(capacity = Channel.UNLIMITED)
         try {
-            val subscription = Command.WithAnswer.Subscription.Completing(WebSocketRequest(subscribeMessage), channel)
-            if (startSubscription(subscription)) {
+            val subscription = Command.WithAnswer.Subscription.Completing(request, channel)
+            if (startSubscription(subscription, accepts)) {
                 // Only returns for a completing subscription, once cleanupClosingSocket closed its channel
                 channel.consumeAsFlow().collect(::send)
             }
         } finally {
             wsScope.launch {
-                val ended = eventSubscriptionMutex.withLock { endTrackedSubscription(subscribeMessage, channel) }
+                val ended = eventSubscriptionMutex.withLock { endTrackedSubscription(request.message, channel) }
                 if (ended) closeIfIdle()
             }
         }
@@ -802,9 +821,12 @@ internal class WebSocketCoreImpl(
      *
      * @return whether the subscription is established
      */
-    private suspend fun startSubscription(subscription: Command.WithAnswer.Subscription): Boolean {
+    private suspend fun startSubscription(
+        subscription: Command.WithAnswer.Subscription,
+        accepts: (JsonElement?) -> Boolean = { true },
+    ): Boolean {
         val response = sendMessage(subscription)
-        if (response?.success == true) return true
+        if (response?.success == true) return accepts(response.result)
 
         Timber.e("Unable to subscribe to ${subscription.request}")
         // Still tracked when the server rejected it; without answer sendMessage already dropped it
@@ -826,7 +848,7 @@ internal class WebSocketCoreImpl(
             Timber.d("Unsubscribing from ${subscribeMessage["type"]}")
             // Unsubscribe must happen before removing from activeMessages to ensure
             // the server acknowledges before we stop handling events for this subscription
-            unsubscribeEvents(subscriptionId)
+            unsubscribeEvents(subscriptionId, subscription.request.session)
             activeMessages.remove(subscriptionId)
             // Drop any resubscription attempt still in flight for this subscription:
             // its acknowledgement must not resurrect the closed subscription, and the
@@ -942,7 +964,9 @@ internal class WebSocketCoreImpl(
         val eventResponseType = (response.event as? JsonObject)?.get("event_type")
 
         val message: Any =
-            if ((response.event as? JsonObject)?.contains("hass_confirm_id") == true) {
+            if (activeMessage.request.session != null) {
+                response.event as? JsonObject ?: return
+            } else if ((response.event as? JsonObject)?.contains("hass_confirm_id") == true) {
                 kotlinJsonMapper.decodeFromJsonElement<Map<String, Any?>>(MapAnySerializer, response.event)
             } else if (subscriptionType == SUBSCRIBE_TYPE_SUBSCRIBE_ENTITIES) {
                 if (response.event != null) {
@@ -1059,13 +1083,9 @@ internal class WebSocketCoreImpl(
         }
     }
 
-    private suspend fun unsubscribeEvents(id: Long) {
-        sendMessage(
-            mapOf(
-                "type" to "unsubscribe_events",
-                "subscription" to id,
-            ),
-        )
+    private suspend fun unsubscribeEvents(id: Long, session: WebSocketSession? = null) {
+        val message = mapOf("type" to "unsubscribe_events", "subscription" to id)
+        sendMessage(WebSocketRequest(message, session = session))
     }
 
     /**
@@ -1073,6 +1093,7 @@ internal class WebSocketCoreImpl(
      */
     @GuardedBy("connectedMutex")
     private fun cleanupClosingSocket() {
+        sessions.value = null
         completeNonReplayableSubscriptions()
 
         // Complete all pending simple messages and in-flight resubscription attempts with an
@@ -1236,6 +1257,8 @@ private class Connection(
     /** The job running the connection, cancelling it cancels its socket. */
     val job: Job,
 ) {
+    val session = WebSocketSession()
+
     /** Completes with the socket once authenticated, with null when the connection ended before that. */
     private val authentication = CompletableDeferred<AuthenticatedSocket?>()
 

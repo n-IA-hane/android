@@ -215,6 +215,38 @@ class WebSocketCoreImplTest {
         }
     }
 
+    @Test
+    fun `Given a bound subscription when reconnecting then finish its events and reject stale commands`() = runTest {
+        setupServer()
+        prepareAuthenticationAnswer()
+        webSocketCore.sessions.test {
+            assertNull(awaitItem())
+            verify(exactly = 0) { mockOkHttpClient.newWebSocket(any(), any()) }
+            assertTrue(webSocketCore.connect())
+            val session = checkNotNull(awaitItem())
+            mockResultSuccessForId(2)
+            webSocketCore.subscribeOn(session, mapOf("type" to "companion_lab/subscribe")) { true }.test {
+                establishSubscription()
+                webSocketListener.onMessage(
+                    mockConnection,
+                    """{"id":2,"type":"event","event":{"type":"hello","version":1}}""",
+                )
+                assertEquals("hello", awaitItem()["type"].toString().trim('"'))
+                closeConnection()
+                awaitComplete()
+            }
+            assertNull(awaitItem())
+            val request = WebSocketRequest(mapOf("type" to "companion_lab/call"), session = session)
+            assertNull(webSocketCore.sendMessage(request))
+            verify(exactly = 1) { mockOkHttpClient.newWebSocket(any(), any()) }
+            assertTrue(webSocketCore.connect())
+            assertNotEquals(session, awaitItem())
+            assertNull(webSocketCore.sendMessage(request))
+            verify(exactly = 0) { mockConnection.send(match<String> { it.contains("companion_lab/call") }) }
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
     @Nested
     inner class Connect {
         @ParameterizedTest

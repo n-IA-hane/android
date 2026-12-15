@@ -9,6 +9,8 @@ import javax.inject.Inject
 import javax.inject.Provider
 import kotlin.time.Duration
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 
 /**
@@ -30,6 +32,16 @@ import okhttp3.OkHttpClient
  * For reference check [Websocket core documentation](https://contributors.home-assistant.io/core/internals/websocket-api/)
  */
 internal interface WebSocketCore {
+    /** Observe authenticated connections, emitting null on disconnect. Does not open a socket. */
+    val sessions: Flow<WebSocketSession?>
+
+    /** Collect JSON events on one connection after validating its subscription acknowledgement. */
+    fun subscribeOn(
+        session: WebSocketSession,
+        message: Map<String, Any?>,
+        accepts: (JsonElement?) -> Boolean,
+    ): Flow<JsonObject>
+
     /**
      * Returns the current state of the WebSocket connection.
      */

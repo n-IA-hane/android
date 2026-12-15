@@ -4,6 +4,9 @@ import app.cash.turbine.test
 import app.cash.turbine.turbineScope
 import io.homeassistant.companion.android.common.data.authentication.AuthenticationRepository
 import io.homeassistant.companion.android.common.data.authentication.AuthorizationException
+import io.homeassistant.companion.android.common.data.call.NativeCallDescription
+import io.homeassistant.companion.android.common.data.call.NativeCallEvent
+import io.homeassistant.companion.android.common.data.call.NativeCallRepository
 import io.homeassistant.companion.android.common.data.servers.ServerConnectionStateProvider
 import io.homeassistant.companion.android.common.data.servers.ServerManager
 import io.homeassistant.companion.android.common.data.servers.UrlState
@@ -24,6 +27,7 @@ import io.homeassistant.companion.android.database.server.Server
 import io.homeassistant.companion.android.database.server.ServerConnectionInfo
 import io.homeassistant.companion.android.database.server.ServerSessionInfo
 import io.homeassistant.companion.android.database.server.ServerUserInfo
+import io.homeassistant.companion.android.testing.unit.FakeClock
 import io.mockk.MockKAnswerScope
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -37,6 +41,7 @@ import java.io.IOException
 import kotlin.math.sin
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -110,6 +115,7 @@ class WebSocketCoreImplTest {
         url: String = "https://io.ha",
         backgroundScope: CoroutineScope = this.backgroundScope,
         urlFlow: Flow<UrlState>? = null,
+        webhookId: String? = null,
     ) {
         mockOkHttpClient = mockk<OkHttpClient>(relaxed = true)
         val mockServerManager = mockk<ServerManager>(relaxed = true)
@@ -122,6 +128,7 @@ class WebSocketCoreImplTest {
             _name = "Test Server",
             connection = ServerConnectionInfo(
                 externalUrl = url,
+                webhookId = webhookId,
             ),
             session = ServerSessionInfo(),
             user = ServerUserInfo(),
@@ -213,6 +220,42 @@ class WebSocketCoreImplTest {
         every { mockConnection.cancel() } answers {
             webSocketListener.onFailure(mockConnection, IOException("Canceled"), null)
         }
+    }
+
+    @Test
+    fun `Given a phone clock behind by 1300 ms when a 90 second invite arrives then validate against live remaining time`() = runTest {
+        setupServer(webhookId = "registration")
+        prepareAuthenticationAnswer()
+        assertTrue(webSocketCore.connect())
+        val clock = FakeClock().apply { currentInstant = Instant.fromEpochMilliseconds(1_800_000_000_000L) }
+        val channel = NativeCallRepository(webSocketCore, checkNotNull(webSocketCore.sessions.value))
+        val id = "70ee83c0-00e7-459a-a28b-48dee5fe16c3"
+        every { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) } answers {
+            webSocketListener.onMessage(
+                mockConnection,
+                """[
+                    {"id":2,"type":"result","success":true,"result":{"version":1,"capabilities":["notify","calls.audio"]}},
+                    {"id":2,"type":"event","event":{"type":"hello","version":1,"capabilities":["notify","calls.audio"],"binding_id":"4ea1d676-42f3-4228-9d65-fb1b8c5bb297"}},
+                    {"id":2,"type":"event","event":{"type":"call","kind":"start","invitation_id":"$id","expires_at_ms":1800000091300}}
+                ]""",
+            )
+            true
+        }
+        every { mockConnection.send(match<String> { it.contains("companion_lab/call") && it.contains("get") }) } answers {
+            webSocketListener.onMessage(
+                mockConnection,
+                """{"id":3,"type":"result","success":true,"result":{"invitation_id":"$id","state":"ringing","caller":"Caller","remaining_ms":89000}}""",
+            )
+            true
+        }
+        channel.events(clock).test {
+            establishSubscription()
+            val start = awaitItem() as NativeCallEvent.Start
+            assertEquals(NativeCallDescription("Caller", 89.seconds), channel.describe(start, clock))
+            closeConnection()
+            awaitComplete()
+        }
+        verify(exactly = 1) { mockOkHttpClient.newWebSocket(any(), any()) }
     }
 
     @Test

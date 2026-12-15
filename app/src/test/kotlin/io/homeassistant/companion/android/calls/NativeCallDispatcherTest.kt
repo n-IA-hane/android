@@ -21,6 +21,7 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
+import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
@@ -77,6 +78,28 @@ class NativeCallDispatcherTest {
         preference.value = enabled
         backgroundScope.launch { dispatcher.listen(3) { error("Unexpected notification") } }
         runCurrent()
+    }
+
+    @Test
+    fun `Given a revoked registration when the server rejects get then never show an incoming call`() = runTest {
+        coEvery { repository.describe(event, clock) } throws IOException("Registration revoked")
+        listen(enabled = true)
+        events.emit(event)
+        runCurrent()
+        coVerify(exactly = 1) { repository.describe(event, clock) }
+        verify(exactly = 0) { NativeCallService.start(any(), any()) }
+        assertNull(state.find(invitation))
+    }
+
+    @Test
+    fun `Given local trust withdrawn during get when the response arrives then decline without ringing`() = runTest {
+        coEvery { integration.acceptsNativeCalls() } returns false
+        coEvery { repository.finish(invitation, answered = false) } returns Unit
+        listen(enabled = true)
+        events.emit(event)
+        runCurrent()
+        coVerify(exactly = 1) { repository.finish(invitation, answered = false) }
+        verify(exactly = 0) { NativeCallService.start(any(), any()) }
     }
 
     @Test

@@ -13,6 +13,7 @@ internal const val VERSION = 1
 internal val CAPABILITIES = listOf("notify", "calls.audio")
 private val UUID = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 private val MAX_RING = 90.seconds
+private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991L
 private const val RECENT_INVITATIONS = 256
 private const val MAX_MESSAGE_LENGTH = 4096
 private const val MAX_CALLER_LENGTH = 256
@@ -36,8 +37,14 @@ internal fun JsonObject.number(key: String) = (get(key) as? JsonPrimitive)?.take
 
 internal fun negotiated(result: JsonElement?): Boolean {
     val data = result as? JsonObject ?: return false
-    val capabilities = data["capabilities"] as? JsonArray ?: return false
+    val capabilities = (data["capabilities"] as? JsonArray).orEmpty()
     return data["version"] == JsonPrimitive(VERSION) && CAPABILITIES.all { JsonPrimitive(it) in capabilities }
+}
+
+private fun JsonObject.isBoundTo(binding: String): Boolean {
+    val matchesVersion = "version" !in this || get("version") == JsonPrimitive(VERSION)
+    val matchesBinding = "binding_id" !in this || string("binding_id") == binding
+    return matchesVersion && matchesBinding
 }
 
 /** A terminal event wins over a late or duplicate start, even if the invitation never rang locally. */
@@ -46,42 +53,52 @@ internal class NativeCallEvents(private val serverId: Int) {
     private val recent = linkedMapOf<String, Boolean>()
 
     fun receive(event: JsonObject, nowMs: Long): NativeCallEvent? {
+        val binding = bindingId
         val type = event.string("type")
-        if (type == "hello") {
-            bindingId = event.string("binding_id")?.takeIf { UUID.matches(it) && negotiated(event) }
-            return null
-        }
-        val binding = bindingId ?: return null
-        if ("binding_id" in event && event.string("binding_id") != binding) return null
-        if ("version" in event && event["version"] != JsonPrimitive(VERSION)) return null
-        if (type == "notification") {
-            return event.string("message")?.takeIf { it.isNotBlank() && it.length <= MAX_MESSAGE_LENGTH }
+        return when {
+            type == "hello" -> {
+                bindingId = event.string("binding_id")?.takeIf { UUID.matches(it) && negotiated(event) }
+                null
+            }
+            binding == null || !event.isBoundTo(binding) -> null
+            type == "notification" -> event.string("message")
+                ?.takeIf { it.isNotBlank() && it.length <= MAX_MESSAGE_LENGTH }
                 ?.let { NativeCallEvent.Notification(it) }
+            type == "call" -> call(event, binding, nowMs)
+            else -> null
         }
-        if (type != "call") return null
+    }
+
+    private fun call(event: JsonObject, binding: String, nowMs: Long): NativeCallEvent? {
         val id = event.string("invitation_id")?.takeIf(UUID::matches) ?: return null
         val invitation = NativeCallInvitation(serverId, id, binding)
         val result = when (event.string("kind")) {
             "end" -> if (recent[id] != false) NativeCallEvent.End(invitation) else null
-            "start" -> {
-                if (id in recent) return null
-                val expiry = event.number("expires_at_ms") ?: return null
-                if (expiry <= nowMs || (expiry - nowMs).milliseconds > MAX_RING) return null
-                NativeCallEvent.Start(invitation, expiry)
-            }
+            // A slow device clock can put a valid invitation beyond MAX_RING. Bound it after get.
+            "start" -> event.number("expires_at_ms")
+                ?.takeIf { id !in recent && it in 1..MAX_SAFE_INTEGER && it > nowMs }
+                ?.let { NativeCallEvent.Start(invitation, it) }
             else -> null
-        } ?: return null
-        recent[id] = result is NativeCallEvent.Start
-        if (recent.size > RECENT_INVITATIONS) recent.remove(recent.keys.first())
+        }
+        if (result != null) {
+            recent[id] = result is NativeCallEvent.Start
+            if (recent.size > RECENT_INVITATIONS) recent.remove(recent.keys.first())
+        }
         return result
     }
 }
 
+internal fun JsonObject.matches(invitation: NativeCallInvitation, state: String): Boolean =
+    string("invitation_id") == invitation.callId && string("state") == state
+
 internal fun NativeCallEvent.Start.description(result: JsonObject, nowMs: Long): NativeCallDescription? {
-    if (result.string("invitation_id") != invitation.callId || result.string("state") != "ringing") return null
-    val caller = result.string("caller")?.trim()?.takeIf { it.isNotBlank() && it.length <= MAX_CALLER_LENGTH }
-        ?: return null
-    val remaining = result.number("remaining_ms") ?: return null
-    if (remaining <= 0 || expiresAtMs <= nowMs) return null
-    return NativeCallDescription(caller, minOf(remaining.milliseconds, (expiresAtMs - nowMs).milliseconds, MAX_RING))
+    if (!result.matches(invitation, "ringing") || nowMs !in 0 until expiresAtMs) return null
+    val caller = result.string("caller")?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_CALLER_LENGTH }
+    val remaining = result.number("remaining_ms") ?: 0L
+    return if (caller != null && remaining > 0) {
+        val durationMs = minOf(remaining, expiresAtMs - nowMs, MAX_RING.inWholeMilliseconds)
+        NativeCallDescription(caller, durationMs.milliseconds)
+    } else {
+        null
+    }
 }

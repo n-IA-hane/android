@@ -1,5 +1,6 @@
 package io.homeassistant.companion.android.common.data.call
 
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -63,7 +64,9 @@ class NativeCallEventsTest {
     fun `Given a bound subscription when an invalid or expired event arrives then drop it`() {
         events.receive(hello, now)
         assertNull(events.receive(start, now + 25_000))
-        assertNull(events.receive(start, now - 66_000))
+        assertNull(events.receive(JsonObject(start + ("expires_at_ms" to JsonPrimitive(Long.MAX_VALUE))), now))
+        assertNull(events.receive(JsonObject(start + ("expires_at_ms" to JsonPrimitive(9_007_199_254_740_992L))), now))
+        assertNull(events.receive(JsonObject(start + ("expires_at_ms" to JsonPrimitive(0))), now))
         assertNull(events.receive(JsonObject(start + ("invitation_id" to JsonPrimitive("1"))), now))
         assertNull(events.receive(JsonObject(start + ("binding_id" to JsonPrimitive("other"))), now))
         assertNull(events.receive(JsonObject(start + ("expires_at_ms" to JsonPrimitive("1234"))), now))
@@ -86,6 +89,16 @@ class NativeCallEventsTest {
             ),
         )
         assertEquals(NativeCallDescription("Caller", 24.seconds), event.description(live, now + 1000))
+        assertEquals(23_700.milliseconds, event.description(live, now + 1300)?.remaining)
+        val delayed = NativeCallEvents(1)
+        delayed.receive(hello, now)
+        val late = delayed.receive(start, now - 66_000) as NativeCallEvent.Start
+        assertEquals(30.seconds, late.description(live, now - 66_000)?.remaining)
+        val overlong = JsonObject(live + ("remaining_ms" to JsonPrimitive(Long.MAX_VALUE)))
+        assertEquals(90.seconds, late.description(overlong, now - 66_000)?.remaining)
+        assertNull(event.description(JsonObject(live + ("remaining_ms" to JsonPrimitive(0))), now))
+        assertNull(event.description(JsonObject(live + ("remaining_ms" to JsonPrimitive(-1))), now))
+        assertNull(event.description(live, Long.MIN_VALUE))
         assertNull(event.description(live, now + 25_000))
         assertNull(event.description(JsonObject(live - "caller"), now))
         assertNull(event.description(JsonObject(live + ("state" to JsonPrimitive("ended"))), now))

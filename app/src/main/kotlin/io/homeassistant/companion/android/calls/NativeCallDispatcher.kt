@@ -2,6 +2,7 @@ package io.homeassistant.companion.android.calls
 
 import android.content.Context
 import android.os.Build
+import androidx.annotation.RequiresApi
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.homeassistant.companion.android.common.data.call.NativeCallEvent
 import io.homeassistant.companion.android.common.data.call.NativeCallInvitation
@@ -70,7 +71,7 @@ class NativeCallDispatcher @Inject internal constructor(
                             try {
                                 ring(event, repository)
                             } catch (error: IOException) {
-                                Timber.w("Invitation no longer available")
+                                Timber.w("Invitation no longer available (%s)", error.javaClass.simpleName)
                             }
                         }
                     }
@@ -89,14 +90,23 @@ class NativeCallDispatcher @Inject internal constructor(
         if (!SdkVersion.isAtLeast(Build.VERSION_CODES.O)) return
         val invitation = start.invitation
         val description = repository.describe(start, clock) ?: return
+        // Start the monotonic timer before rechecking the stored permission.
+        val call = NativeCallState(invitation, description, repository)
         if (!context.canReceiveNativeCalls() ||
-            !serverManager.integrationRepository(invitation.serverId).acceptsNativeCalls()
+            !serverManager.integrationRepository(invitation.serverId).acceptsNativeCalls() ||
+            !call.remaining.isPositive()
         ) {
             repository.finish(invitation, answered = false)
-            return
+        } else {
+            currentCoroutineContext().ensureActive()
+            present(call)
         }
-        currentCoroutineContext().ensureActive()
-        val call = NativeCallState(invitation, description, repository)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private suspend fun present(call: NativeCallState) {
+        val invitation = call.invitation
+        val repository = call.repository
         if (!state.reserve(call)) {
             if (state.find(invitation) == null) repository.busy(invitation)
             return

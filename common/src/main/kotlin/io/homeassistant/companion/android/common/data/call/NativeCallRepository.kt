@@ -90,9 +90,6 @@ class NativeCallRepository internal constructor(
         command(invitation, "candidate", data)
     }
 
-    private fun JsonObject.matches(invitation: NativeCallInvitation, state: String): Boolean =
-        string("invitation_id") == invitation.callId && string("state") == state
-
     private suspend fun command(
         invitation: NativeCallInvitation,
         action: String,

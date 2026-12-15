@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.homeassistant.companion.android.BuildConfig
+import io.homeassistant.companion.android.common.data.servers.ServerManager
 import io.homeassistant.companion.android.database.settings.SensorUpdateFrequencySetting
 import io.homeassistant.companion.android.database.settings.Setting
 import io.homeassistant.companion.android.database.settings.SettingsDao
@@ -13,12 +14,17 @@ import io.homeassistant.companion.android.websocket.WebsocketManager
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 
 @HiltViewModel
-class SettingViewModel @Inject constructor(private val settingsDao: SettingsDao, application: Application) :
-    AndroidViewModel(application) {
+class SettingViewModel @Inject constructor(
+    private val settingsDao: SettingsDao,
+    private val serverManager: ServerManager,
+    application: Application,
+) : AndroidViewModel(application) {
 
     companion object {
         val DEFAULT_UPDATE_FREQUENCY = SensorUpdateFrequencySetting.NORMAL
@@ -38,6 +44,17 @@ class SettingViewModel @Inject constructor(private val settingsDao: SettingsDao,
     fun getSettingFlow(id: Int): Flow<Setting> = settingsDao.getFlow(id).onStart {
         emit(getSetting(id))
     }.distinctUntilChanged()
+
+    /** Hide the incoming call setting on servers outside the user's trust boundary. */
+    internal fun incomingCalls(id: Int): Flow<Boolean?> = flow {
+        val integration = serverManager.integrationRepository(id)
+        if (integration.isTrusted()) emitAll(integration.observeNativeCalls()) else emit(null)
+    }
+
+    /** Persist an explicit opt-in independently for each registered server. */
+    internal fun updateIncomingCalls(id: Int, enabled: Boolean) {
+        viewModelScope.launch { serverManager.integrationRepository(id).setNativeCalls(enabled) }
+    }
 
     fun updateWebsocketSetting(id: Int, setting: WebsocketSetting) {
         viewModelScope.launch {

@@ -13,6 +13,7 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.testing.HiltTestApplication
+import io.homeassistant.companion.android.calls.NativeCallDispatcher
 import io.homeassistant.companion.android.common.data.servers.ServerManager
 import io.homeassistant.companion.android.common.data.websocket.WebSocketRepository
 import io.homeassistant.companion.android.common.util.CheckLocalNetworkPermissionUseCase
@@ -78,6 +79,7 @@ class WebsocketManagerTest {
 
         override fun serverManager(): ServerManager = serverManager
         override fun messagingManager(): MessagingManager = messagingManager
+        override fun nativeCallDispatcher(): NativeCallDispatcher = mockk(relaxed = true)
         override fun settingsDao(): SettingsDao = dao
         override fun checkLocalNetworkPermission(): CheckLocalNetworkPermissionUseCase = checkLocalNetworkPermission
     }

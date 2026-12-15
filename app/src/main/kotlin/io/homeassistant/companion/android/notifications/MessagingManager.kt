@@ -1090,6 +1090,19 @@ class MessagingManager @Inject constructor(
         }
     }
 
+    /** Display plain text without interpreting it as a command or accepting actions from the channel. */
+    internal suspend fun showLocalMessage(serverId: Int, message: String) {
+        val server = serverManager.getServer(serverId) ?: return
+        val webhookId = server.connection.webhookId ?: return
+        sendNotification(
+            mapOf(
+                THIS_SERVER_ID to server.id.toString(),
+                NotificationData.WEBHOOK_ID to webhookId,
+                NotificationData.MESSAGE to message,
+            ),
+        )
+    }
+
     /**
      * Create and show a simple notification containing the received FCM message.
      */

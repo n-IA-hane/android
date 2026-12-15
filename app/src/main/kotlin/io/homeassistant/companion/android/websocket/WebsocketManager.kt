@@ -24,6 +24,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import io.homeassistant.companion.android.BuildConfig
+import io.homeassistant.companion.android.calls.NativeCallDispatcher
 import io.homeassistant.companion.android.common.R
 import io.homeassistant.companion.android.common.data.servers.ServerManager
 import io.homeassistant.companion.android.common.util.AnySerializer
@@ -44,6 +45,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -132,6 +134,7 @@ class WebsocketManager(appContext: Context, workerParams: WorkerParameters) :
     interface WebsocketManagerEntryPoint {
         fun serverManager(): ServerManager
         fun messagingManager(): MessagingManager
+        fun nativeCallDispatcher(): NativeCallDispatcher
         fun settingsDao(): SettingsDao
         fun checkLocalNetworkPermission(): CheckLocalNetworkPermissionUseCase
     }
@@ -228,7 +231,20 @@ class WebsocketManager(appContext: Context, workerParams: WorkerParameters) :
         return true // for while
     }
 
-    private suspend fun collectNotifications(serverId: Int) {
+    private suspend fun collectNotifications(serverId: Int) = coroutineScope {
+        val calls = launch {
+            entryPoint.nativeCallDispatcher().listen(serverId) { message ->
+                messagingManager.showLocalMessage(serverId, message)
+            }
+        }
+        try {
+            collectLocalPush(serverId)
+        } finally {
+            calls.cancel()
+        }
+    }
+
+    private suspend fun collectLocalPush(serverId: Int) {
         serverManager.webSocketRepository(serverId).getNotifications()?.collect {
             if (it.containsKey("hass_confirm_id")) {
                 try {

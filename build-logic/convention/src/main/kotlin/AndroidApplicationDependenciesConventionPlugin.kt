@@ -27,6 +27,7 @@ class AndroidApplicationDependenciesConventionPlugin : Plugin<Project> {
                     "implementation"(project(":common"))
                     "implementation"(project(":microwakeword"))
                     "implementation"(project(":webrtc"))
+                    "implementation"(libs.core.telecom)
 
                     "implementation"(libs.blurView)
                     "implementation"(libs.haze)

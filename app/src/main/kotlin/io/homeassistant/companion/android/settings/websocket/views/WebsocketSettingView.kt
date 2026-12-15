@@ -5,21 +5,29 @@ import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.Divider
 import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.getSystemService
 import io.homeassistant.companion.android.BuildConfig
 import io.homeassistant.companion.android.common.R
+import io.homeassistant.companion.android.common.compose.composable.HASwitch
+import io.homeassistant.companion.android.common.compose.theme.HADimens
+import io.homeassistant.companion.android.common.compose.theme.HATextStyle
 import io.homeassistant.companion.android.common.util.CHANNEL_WEBSOCKET
 import io.homeassistant.companion.android.common.util.SdkVersion
 import io.homeassistant.companion.android.database.settings.WebsocketSetting
@@ -35,6 +43,9 @@ fun WebsocketSettingView(
     hasWifi: Boolean,
     onSettingChanged: (WebsocketSetting) -> Unit,
     onBackgroundAccessTapped: () -> Unit,
+    incomingCalls: Boolean?,
+    showPermissionHint: Boolean,
+    onIncomingCallsChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -112,6 +123,13 @@ fun WebsocketSettingView(
                 selected = websocketSetting == WebsocketSetting.ALWAYS,
                 onClick = { onSettingChanged(WebsocketSetting.ALWAYS) },
             )
+            if (incomingCalls != null && (incomingCalls || websocketSetting != WebsocketSetting.NEVER)) {
+                IncomingCallsSetting(
+                    checked = incomingCalls,
+                    showPermissionHint = showPermissionHint,
+                    onCheckedChange = onIncomingCallsChanged,
+                )
+            }
             val uiManager = context.getSystemService<UiModeManager>()
             if (websocketSetting != WebsocketSetting.NEVER &&
                 SdkVersion.isAtLeast(Build.VERSION_CODES.O) &&
@@ -124,5 +142,26 @@ fun WebsocketSettingView(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun IncomingCallsSetting(checked: Boolean, showPermissionHint: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(vertical = HADimens.SPACE4),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = HADimens.SPACE2)) {
+            Text(stringResource(R.string.native_calls), style = HATextStyle.Body)
+            val summary = if (showPermissionHint) {
+                R.string.native_calls_permissions_missing
+            } else {
+                R.string.native_calls_summary
+            }
+            Text(stringResource(summary), style = HATextStyle.Body)
+        }
+        HASwitch(checked = checked, onCheckedChange = null)
     }
 }

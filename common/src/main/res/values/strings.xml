@@ -1600,4 +1600,13 @@
     <string name="learn_more">Learn more</string>
     <string name="default_assistant_required">Home Assistant must be your default assistant to perform %s.</string>
     <string name="hidden_entity">Hidden entity</string>
+    <string name="native_calls">Incoming calls</string>
+    <string name="native_calls_summary">Answer audio calls with Android call controls while the persistent connection is active. Requires a compatible server.</string>
+    <string name="native_calls_permissions_missing">Allow microphone and notifications in Android app settings to receive calls.</string>
+    <string name="native_call_mute">Mute</string>
+    <string name="native_call_unmute">Unmute</string>
+    <string name="native_call_incoming">Incoming audio call</string>
+    <string name="native_call_connecting">Connecting…</string>
+    <string name="native_call_active">Audio call in progress</string>
+    <string name="changelog_entry_incoming_calls">Try incoming audio calls on a compatible server under Persistent connection. Calls are off by default.</string>
 </resources>

@@ -1,0 +1,33 @@
+# Incoming audio calls on Android
+
+This branch is an experiment against the [Companion protocol lab](https://github.com/n-IA-hane/core/tree/lab/companion-calls/companion_lab). It requires a compatible test server and an authorized source of incoming calls. The app keeps the normal Android application ID, registration, login and notification settings for each build variant.
+
+## Try it on a phone
+
+1. Add the test server through normal Companion onboarding. Use a phone with Android 8 or later, a microphone and Android Telecom.
+2. In Companion settings, select that trusted server and open **Persistent connection**. Choose **Always** to keep listening while the screen is off. Other connection policies also restrict when calls can arrive.
+3. Turn on **Incoming calls**. Grant notification and microphone permissions. Calls are off by default for each server.
+4. Trigger an incoming audio call on the test server. Use the Android controls to answer or decline. During a call you can mute, switch between available audio devices and hang up. A system mute takes precedence over the app control.
+5. Turn off **Incoming calls** to stop listening for calls from that server. Removing trust clears the setting. The existing Local Push notification channel continues to follow its original settings.
+
+Android may restrict foreground services or notifications. A matched registration, network access and a working persistent connection are required. The experiment covers one incoming call at a time. It does not implement cloud wake-up, video, outbound dialing, hold or call waiting.
+
+## Connection and media lifetime
+
+- The Local Push worker observes the server's existing authenticated WebSocket. Enabling calls adds a version 1 `companion_lab/subscribe` subscription with the current mobile registration and the `notify` and `calls.audio` capabilities. Messages on this subscription are plain notifications or call events. Ordinary notifications continue to use their existing pipeline.
+- The client checks the acknowledgement, initial `hello`, binding, invitation ID and deadline. It requests a fresh `get` description before presenting the caller. A second invitation while occupied receives `busy`. A terminal event also suppresses a late duplicate start.
+- Only a manual answer and a successful `answer` reply can start negotiation. The existing WebRTC module requests current ICE servers from `web_rtc/ice_servers` on the same connection. It can attempt a direct connection if ICE server lookup is unavailable. Neither microphone transmission nor playback is enabled until `ready` confirms the call is active.
+- Opt-out, lost trust, a terminal event or socket loss closes the call locally. A reconnect creates a new subscription. The server may replay an invitation that is still ringing. Commands and notification actions from a previous connection cannot answer it.
+- The app never derives an endpoint from an invitation. It reuses Home Assistant authentication, network selection and connection security. Per-call commands, SDP and ICE candidates stay on the original authenticated socket. The client does not persist call descriptions or temporary relay credentials.
+
+## Reproducible checks
+
+Follow the repository's [Android setup](../README.md) for SDK requirements and mock Google Services files. The [shared v1 fixture](../common/src/test/resources/companion_lab/vectors.json) includes the four local delivery traces.
+
+```sh
+./gradlew :common:testDebugUnitTest --tests '*NativeCall*' --tests '*WebSocketCoreImplTest*' --tests '*IntegrationRepositoryImplTest*'
+./gradlew :app:testMinimalDebugUnitTest --tests '*NativeCall*' --tests '*WebsocketManagerTest*'
+./gradlew -Pabis=x86_64 :app:assembleMinimalDebug
+```
+
+JVM tests exercise the real protocol adapter and call lifecycle with simulated platform and media boundaries. Verify incoming calls on a device separately, including the lock screen, permission denial, competing answers, cancel during setup, connection loss, audio in both directions and teardown after either party hangs up.

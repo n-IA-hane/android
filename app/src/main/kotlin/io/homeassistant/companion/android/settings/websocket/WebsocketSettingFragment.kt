@@ -1,6 +1,8 @@
 package io.homeassistant.companion.android.settings.websocket
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.LayoutInflater
@@ -16,9 +18,13 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.core.net.toUri
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
+import io.homeassistant.companion.android.calls.canReceiveNativeCalls
+import io.homeassistant.companion.android.calls.supportsNativeCalls
 import io.homeassistant.companion.android.common.R as commonR
 import io.homeassistant.companion.android.common.data.network.WifiHelper
+import io.homeassistant.companion.android.common.util.SdkVersion
 import io.homeassistant.companion.android.common.util.isIgnoringBatteryOptimizations
 import io.homeassistant.companion.android.settings.SettingViewModel
 import io.homeassistant.companion.android.settings.SettingViewModel.Companion.DEFAULT_WEBSOCKET_SETTING
@@ -47,6 +53,27 @@ class WebsocketSettingFragment : Fragment() {
         }
 
     private var serverId = -1
+    private var showPermissionHint by mutableStateOf(false)
+
+    private val requestCallPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            showPermissionHint = !requireContext().canReceiveNativeCalls()
+            if (!showPermissionHint) viewModel.updateIncomingCalls(serverId, enabled = true)
+        }
+
+    private fun setIncomingCalls(enabled: Boolean) {
+        if (enabled && !requireContext().canReceiveNativeCalls()) {
+            val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
+            if (SdkVersion.isAtLeast(Build.VERSION_CODES.TIRAMISU)) {
+                permissions +=
+                    Manifest.permission.POST_NOTIFICATIONS
+            }
+            requestCallPermissions.launch(permissions.toTypedArray())
+        } else {
+            showPermissionHint = false
+            viewModel.updateIncomingCalls(serverId, enabled)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,10 +88,15 @@ class WebsocketSettingFragment : Fragment() {
                 HomeAssistantAppTheme {
                     val settingFlow = remember { viewModel.getSettingFlow(serverId) }
                     val settings = settingFlow.collectAsState(initial = null)
+                    val calls = remember(serverId) { viewModel.incomingCalls(serverId) }
+                    val enabled by calls.collectAsStateWithLifecycle(initialValue = null)
                     WebsocketSettingView(
                         websocketSetting = settings.value?.websocketSetting ?: DEFAULT_WEBSOCKET_SETTING,
                         unrestrictedBackgroundAccess = isIgnoringBatteryOptimizations,
                         hasWifi = wifiHelper.hasWifi(),
+                        incomingCalls = enabled?.takeIf { context.supportsNativeCalls() },
+                        showPermissionHint = showPermissionHint,
+                        onIncomingCallsChanged = ::setIncomingCalls,
                         onSettingChanged = { viewModel.updateWebsocketSetting(serverId, it) },
                         onBackgroundAccessTapped = {
                             requestBackgroundAccessResult.launch(

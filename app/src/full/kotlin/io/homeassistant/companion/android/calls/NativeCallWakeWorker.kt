@@ -76,9 +76,9 @@ internal class NativeCallWakeHandler @Inject constructor(
 ) {
     suspend fun resume(digest: String, expiresAtMs: Long) {
         if (clock.now().toEpochMilliseconds() >= expiresAtMs || !context.canReceiveNativeCalls()) return
-        val server = servers.servers().filter {
+        val server = servers.servers().singleOrNull {
             it.connection.isRegistered && servers.integrationRepository(it.id).matchesCallBinding(digest)
-        }.singleOrNull() ?: return
+        } ?: return
         val running = WebsocketManager.isRunning(context)
         if (canResume(server.id, digest, expiresAtMs)) resumeLocalPush(server.id, running)
     }

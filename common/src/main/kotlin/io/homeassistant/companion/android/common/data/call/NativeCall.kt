@@ -42,7 +42,7 @@ sealed interface NativeCallEndReason {
 private fun JsonObject.endReason() = when (string("reason")) {
     "answered_elsewhere" -> NativeCallEndReason.AnsweredElsewhere
     "declined_elsewhere" -> NativeCallEndReason.DeclinedElsewhere
-    "timeout" -> NativeCallEndReason.Timeout
+    "timeout", "expired" -> NativeCallEndReason.Timeout
     "cancelled" -> NativeCallEndReason.Cancelled
     "failed" -> NativeCallEndReason.Failed
     "declined" -> NativeCallEndReason.Declined

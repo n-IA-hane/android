@@ -32,6 +32,7 @@ class NativeCallEventsTest {
             "answered_elsewhere" to NativeCallEndReason.AnsweredElsewhere,
             "declined_elsewhere" to NativeCallEndReason.DeclinedElsewhere,
             "timeout" to NativeCallEndReason.Timeout,
+            "expired" to NativeCallEndReason.Timeout,
             "cancelled" to NativeCallEndReason.Cancelled,
             "failed" to NativeCallEndReason.Failed,
             "declined" to NativeCallEndReason.Declined,

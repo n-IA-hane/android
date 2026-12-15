@@ -637,7 +637,8 @@ internal class WebSocketCoreImpl(
      * server coalesces them, handled one after the other in the order they were received.
      */
     private fun onMessage(text: String) {
-        Timber.d("Websocket: onMessage (text: ${sensitive(text)})")
+        // A coalesced frame may include temporary credentials, SDP or location data.
+        Timber.d("Websocket: onMessage (${text.length} characters)")
         val messages = FailFast.failOnCatch(
             message = { "Unable to decode a WebSocket message, skipping it" },
             fallback = emptyList(),
@@ -805,7 +806,7 @@ internal class WebSocketCoreImpl(
         val response = sendMessage(subscription)
         if (response?.success == true) return true
 
-        Timber.e("Unable to subscribe to ${sensitive { subscription.request.message.toString() }}")
+        Timber.e("Unable to subscribe to ${subscription.request}")
         // Still tracked when the server rejected it; without answer sendMessage already dropped it
         response?.id?.let { activeMessages.remove(it) }
         return false
@@ -822,7 +823,7 @@ internal class WebSocketCoreImpl(
         // Found by its channel: an identical subscription that isn't shared ends its own
         val tracked = findSubscription(onEvent)
         tracked?.let { (subscriptionId, subscription) ->
-            Timber.d("Unsubscribing from ${sensitive { subscribeMessage.toString() }}")
+            Timber.d("Unsubscribing from ${subscribeMessage["type"]}")
             // Unsubscribe must happen before removing from activeMessages to ensure
             // the server acknowledges before we stop handling events for this subscription
             unsubscribeEvents(subscriptionId)

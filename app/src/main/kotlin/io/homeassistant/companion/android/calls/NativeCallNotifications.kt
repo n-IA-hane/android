@@ -14,6 +14,10 @@ import io.homeassistant.companion.android.launch.LaunchActivity
 
 internal const val CALL_NOTIFICATION_ID = 49001
 private const val CALL_CHANNEL_ID = "native_calls"
+private const val REQUEST_END = 2
+private const val REQUEST_ANSWER = 3
+private const val REQUEST_MUTE = 4
+private const val REQUEST_ROUTE = 5
 
 @RequiresApi(Build.VERSION_CODES.O)
 internal fun callNotification(context: Context, call: NativeCallState): Notification {
@@ -33,10 +37,15 @@ internal fun callNotification(context: Context, call: NativeCallState): Notifica
     }
     val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     val openApp = PendingIntent.getActivity(context, 0, LaunchActivity.newInstance(context), flags)
-    val end = PendingIntent.getService(context, 2, NativeCallService.endIntent(context, call), flags)
+    val end = PendingIntent.getService(context, REQUEST_END, NativeCallService.endIntent(context, call), flags)
     val person = Person.Builder().setName(call.caller).setImportant(true).build()
     val style = if (call.phase == NativeCallPhase.Ringing) {
-        val answer = PendingIntent.getService(context, 3, NativeCallService.answerIntent(context, call), flags)
+        val answer = PendingIntent.getService(
+            context,
+            REQUEST_ANSWER,
+            NativeCallService.answerIntent(context, call),
+            flags,
+        )
         NotificationCompat.CallStyle.forIncomingCall(person, end, answer)
     } else {
         NotificationCompat.CallStyle.forOngoingCall(person, end)
@@ -67,10 +76,10 @@ private fun NotificationCompat.Builder.addAudioActions(context: Context, call: N
         val muted = call.microphoneMuted.value
         val label = if (muted) commonR.string.native_call_unmute else commonR.string.native_call_mute
         val intent = NativeCallService.muteIntent(context, call, !muted)
-        addAction(0, context.getString(label), PendingIntent.getService(context, 4, intent, flags))
+        addAction(0, context.getString(label), PendingIntent.getService(context, REQUEST_MUTE, intent, flags))
     }
     call.nextRoute?.let { route ->
         val intent = NativeCallService.routeIntent(context, call, route)
-        addAction(0, route.name, PendingIntent.getService(context, 5, intent, flags))
+        addAction(0, route.name, PendingIntent.getService(context, REQUEST_ROUTE, intent, flags))
     }
 }

@@ -23,7 +23,7 @@ import java.io.IOException
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -51,17 +51,24 @@ internal class NativeCallService : LifecycleService() {
 
     @Inject lateinit var serverManager: ServerManager
 
+    @Inject @NativeCallIoDispatcher
+    lateinit var ioDispatcher: CoroutineDispatcher
+
     private var session: Job? = null
     private var ringtone: Ringtone? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        if (intent == null) return START_NOT_STICKY
-        val call = state.findPresentation(intent.data?.lastPathSegment)
-        if (call == null) {
-            if (session?.isActive != true) stopSelf(startId)
-            return START_NOT_STICKY
+        val call = state.findPresentation(intent?.data?.lastPathSegment)
+        if (call != null && intent != null) {
+            handleAction(intent, call)
+        } else if (session?.isActive != true) {
+            stopSelf(startId)
         }
+        return START_NOT_STICKY
+    }
+
+    private fun handleAction(intent: Intent, call: NativeCallState) {
         when (intent.action) {
             ACTION_END -> call.end.complete(CallEnd.Local)
             ACTION_ANSWER -> call.answerFrom(AnswerSource.Notification)
@@ -74,7 +81,6 @@ internal class NativeCallService : LifecycleService() {
             }
             null -> if (session?.isActive != true) session = lifecycleScope.launch { runCall(call) }
         }
-        return START_NOT_STICKY
     }
 
     private fun publish(call: NativeCallState) {
@@ -116,7 +122,7 @@ internal class NativeCallService : LifecycleService() {
 
     private suspend fun present(call: NativeCallState) {
         val calls = CallsManager(applicationContext)
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             calls.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE)
             ringtone = RingtoneManager.getRingtone(
                 applicationContext,
@@ -199,20 +205,27 @@ internal class NativeCallService : LifecycleService() {
             call.end.complete(CallEnd.Missed)
             return
         }
-        if (call.end.isCompleted || !permitted(call)) return
-        if (source == AnswerSource.Notification) {
-            val result = control.answer(CallAttributesCompat.CALL_TYPE_AUDIO_CALL)
-            if (result !is CallControlResult.Success) return
-        }
-        if (call.end.isCompleted) return
+        if (!confirmAnswer(call, control, source)) return
         ringtone?.stop()
         call.phase = NativeCallPhase.Connecting
         publish(call)
-        if (!call.repository.answer(call.invitation) || call.end.isCompleted || !permitted(call)) return
-        audio.run(call) {
-            call.phase = NativeCallPhase.Active
-            publish(call)
+        if (call.repository.answer(call.invitation) && !call.end.isCompleted && permitted(call)) {
+            audio.run(call) {
+                call.phase = NativeCallPhase.Active
+                publish(call)
+            }
         }
+    }
+
+    private suspend fun confirmAnswer(
+        call: NativeCallState,
+        control: CallControlScope,
+        source: AnswerSource,
+    ): Boolean {
+        if (call.end.isCompleted || !permitted(call)) return false
+        val accepted = source == AnswerSource.Telecom ||
+            control.answer(CallAttributesCompat.CALL_TYPE_AUDIO_CALL) is CallControlResult.Success
+        return accepted && !call.end.isCompleted
     }
 
     private suspend fun finishProvider(call: NativeCallState) {
@@ -220,7 +233,7 @@ internal class NativeCallService : LifecycleService() {
             try {
                 call.repository.finish(call.invitation, answered = call.phase != NativeCallPhase.Ringing)
             } catch (error: IOException) {
-                Timber.d("Call provider unavailable during cleanup")
+                Timber.d("Call provider unavailable during cleanup (%s)", error.javaClass.simpleName)
             }
         }
     }

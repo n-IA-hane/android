@@ -56,7 +56,7 @@ internal class NativeCallSignalingClient(
         val sdp = try {
             repository.offer(invitation, offerSdp)
         } catch (error: IOException) {
-            Timber.w("Call provider rejected the WebRTC offer")
+            Timber.w("Call provider rejected the WebRTC offer (%s)", error.javaClass.simpleName)
             emit(SignalingEvent.Error("call_offer_failed", null))
             return@flow
         }
@@ -72,7 +72,7 @@ internal class NativeCallSignalingClient(
             repository.candidate(invitation, candidate.candidate, candidate.sdpMid, candidate.sdpMLineIndex)
             true
         } catch (error: IOException) {
-            Timber.w("Call provider rejected an ICE candidate")
+            Timber.w("Call provider rejected an ICE candidate (%s)", error.javaClass.simpleName)
             false
         }
     }

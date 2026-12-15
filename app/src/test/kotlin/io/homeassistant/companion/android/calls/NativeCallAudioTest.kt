@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -40,6 +41,19 @@ class NativeCallAudioTest {
         coEvery { create(any(), MediaOptions(videoIn = false, audioIn = true, audioOut = true)) } returns session
     }
     private val audio = NativeCallAudio(factory)
+
+    @Test
+    fun `Given a rejected ready command when connected then release with both audio directions disabled`() = runTest {
+        coEvery { repository.ready(invitation) } returns false
+        connection.value = ConnectionState.Connected
+        var activations = 0
+        val error = runCatching { audio.run(call) { activations++ } }.exceptionOrNull()
+        assertInstanceOf(IllegalStateException::class.java, error)
+        assertEquals(0, activations)
+        coVerify(exactly = 0) { sender.setEnabled(true) }
+        coVerify(exactly = 0) { receiver.setPlaybackEnabled(true) }
+        coVerify(exactly = 1) { session.release() }
+    }
 
     @Test
     fun `Given an end during adoption when the reply arrives then release without enabling audio`() = runTest {

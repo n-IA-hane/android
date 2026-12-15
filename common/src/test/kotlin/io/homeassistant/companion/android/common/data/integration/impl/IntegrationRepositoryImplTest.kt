@@ -130,7 +130,8 @@ class IntegrationRepositoryImplTest {
         coEvery { serverManager.authenticationRepository(serverID).buildBearerToken() } returns "authorization"
         val registration = slot<RegisterDeviceRequest>()
         coEvery { integrationService.registerDevice(any(), any(), capture(registration)) } throws IOException("stop")
-        runCatching { repository.registerDevice(DeviceRegistration(pushToken = MessagingToken("test-token"))) }
+        val result = runCatching { repository.registerDevice(DeviceRegistration(pushToken = MessagingToken("test-token"))) }
+        assertTrue(result.exceptionOrNull() is IOException)
         val payload = kotlinJsonMapper.encodeToJsonElement(registration.captured).jsonObject
         val data = payload.getValue("app_data").jsonObject
         assertEquals(JsonPrimitive("test-token"), data["push_token"])

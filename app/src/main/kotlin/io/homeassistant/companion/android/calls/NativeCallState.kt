@@ -6,10 +6,11 @@ import io.homeassistant.companion.android.common.data.call.NativeCallRepository
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlin.time.TimeSource
+import kotlin.time.ComparableTimeMark
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 
 internal sealed interface NativeCallPhase {
     data object Ringing : NativeCallPhase
@@ -41,8 +42,8 @@ internal class NativeCallState(
     // A reconnect may reissue the same invitation and binding. Old notifications must stay inert.
     val presentationId = UUID.randomUUID().toString()
     val caller = description.caller
-    private val expires = TimeSource.Monotonic.markNow() + description.remaining
-    val remaining get() = -expires.elapsedNow()
+    val deadline = description.deadline
+    val remaining get() = -deadline.elapsedNow()
     val microphoneMuted = MutableStateFlow(false)
     var systemMuted: Boolean = false
         private set
@@ -51,7 +52,8 @@ internal class NativeCallState(
     var nextRoute: NativeCallRoute? = null
     val answer = CompletableDeferred<AnswerSource>()
     val end = CompletableDeferred<CallEnd>()
-    var phase: NativeCallPhase = NativeCallPhase.Ringing
+
+    @Volatile var phase: NativeCallPhase = NativeCallPhase.Ringing
 
     fun updateMute(local: Boolean = localMute, system: Boolean = systemMuted) {
         localMute = local
@@ -62,6 +64,9 @@ internal class NativeCallState(
     fun answerFrom(source: AnswerSource): Boolean =
         !end.isCompleted && remaining.isPositive() && answer.complete(source)
 }
+
+/** Only an unanswered invitation can be presented again within its original deadline. */
+internal data class InterruptedCall(val invitation: NativeCallInvitation, val deadline: ComparableTimeMark?)
 
 /** The notification handler and the Android service share a single incoming call. */
 @Singleton
@@ -74,8 +79,16 @@ internal class NativeCallStateRepository @Inject constructor() {
 
     fun reserve(call: NativeCallState): Boolean = current.compareAndSet(null, call)
 
-    fun disconnect(repository: NativeCallRepository) {
-        current.value?.takeIf { it.repository === repository }?.end?.complete(CallEnd.Remote)
+    fun disconnect(repository: NativeCallRepository): InterruptedCall? {
+        val call = current.value?.takeIf { it.repository === repository } ?: return null
+        val ringing = call.end.complete(CallEnd.Remote) &&
+            call.phase == NativeCallPhase.Ringing &&
+            !call.answer.isCompleted
+        return InterruptedCall(call.invitation, call.deadline.takeIf { ringing })
+    }
+
+    suspend fun awaitRetirement(invitation: NativeCallInvitation) {
+        current.first { it?.invitation != invitation }
     }
 
     fun finish(call: NativeCallState) {

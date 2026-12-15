@@ -5,6 +5,7 @@ import io.homeassistant.companion.android.common.data.call.NativeCallInvitation
 import io.homeassistant.companion.android.common.data.call.NativeCallRepository
 import io.mockk.mockk
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -15,7 +16,7 @@ import org.junit.jupiter.api.Test
 
 class NativeCallStateTest {
     private val invitation = NativeCallInvitation(1, "generation", "binding")
-    private val description = NativeCallDescription("Peer", 60.seconds)
+    private val description = NativeCallDescription("Peer", TimeSource.Monotonic.markNow() + 60.seconds)
     private val repository = mockk<NativeCallRepository>()
     private val call = NativeCallState(invitation, description, repository)
 
@@ -55,7 +56,7 @@ class NativeCallStateTest {
         assertFalse(call.end.complete(CallEnd.Local))
         assertFalse(call.answerFrom(AnswerSource.Telecom))
         assertEquals(CallEnd.Remote, call.end.await())
-        val expired = NativeCallState(invitation, description.copy(remaining = 0.seconds), repository)
+        val expired = NativeCallState(invitation, description.copy(deadline = TimeSource.Monotonic.markNow()), repository)
         assertFalse(expired.answerFrom(AnswerSource.Notification))
     }
 

@@ -6,14 +6,14 @@ import io.homeassistant.companion.android.common.data.websocket.WebSocketRequest
 import io.homeassistant.companion.android.common.data.websocket.WebSocketSession
 import io.homeassistant.companion.android.common.data.websocket.impl.entities.MessageSocketResponse
 import io.homeassistant.companion.android.database.server.Server
-import io.homeassistant.companion.android.testing.unit.FakeClock
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import java.io.IOException
-import kotlin.time.Instant
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -33,6 +33,25 @@ class NativeCallRepositoryTest {
     private val invitation = NativeCallInvitation(42, "call", "binding")
 
     @Test
+    fun `Given a delayed get when the server reports live time then debit the full round trip`() = runTest {
+        val time = testScheduler.timeSource
+        val channel = NativeCallRepository(core, session, time)
+        val start = NativeCallEvent.Start(invitation, expiresAtMs = 1_800_000_008_000L)
+        val reply = """{"invitation_id":"call","caller":"Caller","state":"ringing","remaining_ms":8000}"""
+        coEvery { core.sendMessage(any<WebSocketRequest>()) } coAnswers {
+            delay(2.seconds)
+            MessageSocketResponse(success = true, result = Json.parseToJsonElement(reply))
+        }
+        val description = requireNotNull(channel.describe(start))
+        assertEquals(6.seconds, -description.deadline.elapsedNow())
+        coEvery { core.sendMessage(any<WebSocketRequest>()) } coAnswers {
+            delay(8.seconds)
+            MessageSocketResponse(success = true, result = Json.parseToJsonElement(reply))
+        }
+        assertEquals(null, channel.describe(start))
+    }
+
+    @Test
     fun `Given a server webhook when listening then negotiate once and separate messages from calls`() = runTest {
         val server = mockk<Server> {
             every { id } returns 42
@@ -48,8 +67,7 @@ class NativeCallRepositoryTest {
             Json.parseToJsonElement("""{"type":"notification","message":"Hello"}""").jsonObject,
             vectors.getValue("start").jsonObject,
         )
-        val clock = FakeClock().apply { currentInstant = Instant.fromEpochMilliseconds(1_800_000_000_000L) }
-        repository.events(clock).test {
+        repository.events().test {
             assertEquals(NativeCallEvent.Notification("Hello"), awaitItem())
             assertEquals(42, (awaitItem() as NativeCallEvent.Start).invitation.serverId)
             awaitComplete()

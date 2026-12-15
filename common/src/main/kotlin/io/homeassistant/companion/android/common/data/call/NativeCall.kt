@@ -1,6 +1,6 @@
 package io.homeassistant.companion.android.common.data.call
 
-import kotlin.time.Duration
+import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.json.JsonArray
@@ -21,8 +21,8 @@ private const val MAX_CALLER_LENGTH = 256
 /** One server registration and one opaque invitation, scoped to the negotiated binding. */
 data class NativeCallInvitation(val serverId: Int, val callId: String, val bindingId: String)
 
-/** Only the server's live response to get can supply the caller and remaining ring time. */
-data class NativeCallDescription(val caller: String, val remaining: Duration)
+/** A live caller and a local monotonic deadline anchored to the start of the authenticated get. */
+data class NativeCallDescription(val caller: String, val deadline: ComparableTimeMark)
 
 /** Events from one authenticated server and one negotiated subscription. */
 sealed interface NativeCallEvent {
@@ -52,7 +52,7 @@ internal class NativeCallEvents(private val serverId: Int) {
     private var bindingId: String? = null
     private val recent = linkedMapOf<String, Boolean>()
 
-    fun receive(event: JsonObject, nowMs: Long): NativeCallEvent? {
+    fun receive(event: JsonObject): NativeCallEvent? {
         val binding = bindingId
         val type = event.string("type")
         return when {
@@ -64,19 +64,19 @@ internal class NativeCallEvents(private val serverId: Int) {
             type == "notification" -> event.string("message")
                 ?.takeIf { it.isNotBlank() && it.length <= MAX_MESSAGE_LENGTH }
                 ?.let { NativeCallEvent.Notification(it) }
-            type == "call" -> call(event, binding, nowMs)
+            type == "call" -> call(event, binding)
             else -> null
         }
     }
 
-    private fun call(event: JsonObject, binding: String, nowMs: Long): NativeCallEvent? {
+    private fun call(event: JsonObject, binding: String): NativeCallEvent? {
         val id = event.string("invitation_id")?.takeIf(UUID::matches) ?: return null
         val invitation = NativeCallInvitation(serverId, id, binding)
         val result = when (event.string("kind")) {
             "end" -> if (recent[id] != false) NativeCallEvent.End(invitation) else null
-            // A slow device clock can put a valid invitation beyond MAX_RING. Bound it after get.
+            // Validate the wire timestamp only. The server and phone clocks can differ in either direction.
             "start" -> event.number("expires_at_ms")
-                ?.takeIf { id !in recent && it in 1..MAX_SAFE_INTEGER && it > nowMs }
+                ?.takeIf { id !in recent && it in 1..MAX_SAFE_INTEGER }
                 ?.let { NativeCallEvent.Start(invitation, it) }
             else -> null
         }
@@ -91,14 +91,14 @@ internal class NativeCallEvents(private val serverId: Int) {
 internal fun JsonObject.matches(invitation: NativeCallInvitation, state: String): Boolean =
     string("invitation_id") == invitation.callId && string("state") == state
 
-internal fun NativeCallEvent.Start.description(result: JsonObject, nowMs: Long): NativeCallDescription? {
-    if (!result.matches(invitation, "ringing") || nowMs !in 0 until expiresAtMs) return null
+internal fun NativeCallEvent.Start.description(
+    result: JsonObject,
+    requestedAt: ComparableTimeMark,
+): NativeCallDescription? {
+    if (!result.matches(invitation, "ringing")) return null
     val caller = result.string("caller")?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_CALLER_LENGTH }
-    val remaining = result.number("remaining_ms") ?: 0L
-    return if (caller != null && remaining > 0) {
-        val durationMs = minOf(remaining, expiresAtMs - nowMs, MAX_RING.inWholeMilliseconds)
-        NativeCallDescription(caller, durationMs.milliseconds)
-    } else {
-        null
-    }
+    val remainingMs = (result.number("remaining_ms") ?: 0L).coerceIn(0L, MAX_RING.inWholeMilliseconds)
+    // Debit the whole round trip. A delayed reply cannot revive a call or extend its deadline.
+    val deadline = requestedAt + remainingMs.milliseconds
+    return if (caller != null && !deadline.hasPassedNow()) NativeCallDescription(caller, deadline) else null
 }

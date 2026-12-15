@@ -5,6 +5,7 @@ import io.homeassistant.companion.android.common.data.call.NativeCallDescription
 import io.homeassistant.companion.android.common.data.call.NativeCallInvitation
 import io.mockk.mockk
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -25,7 +26,7 @@ import org.junit.jupiter.api.Test
 class NativeCallTelecomTest {
     private val call = NativeCallState(
         NativeCallInvitation(3, "generation", "binding"),
-        NativeCallDescription("Peer", 60.seconds),
+        NativeCallDescription("Peer", TimeSource.Monotonic.markNow() + 60.seconds),
         mockk(),
     )
 

@@ -14,6 +14,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +30,7 @@ class NativeCallAudioTest {
     private val invitation = NativeCallInvitation(1, "call", "binding")
     private val repository = mockk<NativeCallRepository>()
     private val connection = MutableStateFlow<ConnectionState>(ConnectionState.Connecting)
-    private val call = NativeCallState(invitation, NativeCallDescription("Caller", 60.seconds), repository)
+    private val call = NativeCallState(invitation, NativeCallDescription("Caller", TimeSource.Monotonic.markNow() + 60.seconds), repository)
     private val receiver = mockk<AudioReceiver>(relaxUnitFun = true)
     private val sender = mockk<AudioSender>(relaxUnitFun = true)
     private val session = mockk<WebRtcSession>(relaxUnitFun = true) {

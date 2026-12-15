@@ -27,7 +27,6 @@ import io.homeassistant.companion.android.database.server.Server
 import io.homeassistant.companion.android.database.server.ServerConnectionInfo
 import io.homeassistant.companion.android.database.server.ServerSessionInfo
 import io.homeassistant.companion.android.database.server.ServerUserInfo
-import io.homeassistant.companion.android.testing.unit.FakeClock
 import io.mockk.MockKAnswerScope
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -39,9 +38,9 @@ import io.mockk.verify
 import io.mockk.verifyOrder
 import java.io.IOException
 import kotlin.math.sin
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -82,6 +81,7 @@ import org.junit.jupiter.api.assertNotNull
 import org.junit.jupiter.api.assertNull
 import org.junit.jupiter.api.fail
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 
 /**
@@ -255,7 +255,7 @@ class WebSocketCoreImplTest {
             )
             true
         }
-        channel.events(FakeClock()).test {
+        channel.events().test {
             runCurrent()
             verify(exactly = 1) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
             verify(exactly = 1) { mockConnection.send(match<String> { it.contains("integration/wait") && it.contains(""""domain":"companion_lab"""") }) }
@@ -277,7 +277,7 @@ class WebSocketCoreImplTest {
     fun `Given a rejected registration when subscribing to calls then never wait or retry`(code: String) = runTest {
         val channel = callChannel()
         rejectCallSubscription(code)
-        channel.events(FakeClock()).test { awaitComplete() }
+        channel.events().test { awaitComplete() }
         verify(exactly = 1) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
         verify(exactly = 0) { mockConnection.send(match<String> { it.contains("integration/wait") }) }
     }
@@ -299,7 +299,7 @@ class WebSocketCoreImplTest {
             webSocketListener.onMessage(mockConnection, reply)
             true
         }
-        channel.events(FakeClock()).test { awaitComplete() }
+        channel.events().test { awaitComplete() }
         verify(exactly = 1) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
         verify(exactly = 1) { mockConnection.send(match<String> { it.contains("integration/wait") }) }
         mockPongAnswer()
@@ -325,7 +325,7 @@ class WebSocketCoreImplTest {
             )
             true
         }
-        channel.events(FakeClock()).test { awaitComplete() }
+        channel.events().test { awaitComplete() }
         verify(exactly = 2) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
         verify(exactly = 1) { mockConnection.send(match<String> { it.contains("integration/wait") }) }
     }
@@ -335,7 +335,7 @@ class WebSocketCoreImplTest {
         val channel = callChannel()
         rejectCallSubscription("unknown_command")
         every { mockConnection.send(match<String> { it.contains("integration/wait") }) } returns true
-        channel.events(FakeClock()).test {
+        channel.events().test {
             runCurrent()
             advanceTimeBy(29_999)
             expectNoEvents()
@@ -351,7 +351,7 @@ class WebSocketCoreImplTest {
         val channel = callChannel()
         rejectCallSubscription("unknown_command")
         every { mockConnection.send(match<String> { it.contains("integration/wait") }) } returns true
-        channel.events(FakeClock()).test {
+        channel.events().test {
             runCurrent()
             closeConnection()
             awaitComplete()
@@ -367,7 +367,7 @@ class WebSocketCoreImplTest {
         val channel = callChannel()
         rejectCallSubscription("unknown_command")
         every { mockConnection.send(match<String> { it.contains("integration/wait") }) } returns true
-        channel.events(FakeClock()).test {
+        channel.events().test {
             runCurrent()
             cancelAndIgnoreRemainingEvents()
         }
@@ -381,13 +381,20 @@ class WebSocketCoreImplTest {
         verify(exactly = 1) { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) }
     }
 
-    @Test
-    fun `Given a phone clock behind by 1300 ms when a 90 second invite arrives then validate against live remaining time`() = runTest {
+    @ParameterizedTest
+    @CsvSource("10000, 8000, 8000", "-1300, 90000, 89000", "6000, 8000, 7500")
+    fun `Given a phone clock ahead or behind when an invitation arrives then validate live remaining time`(
+        phoneOffsetMs: Long,
+        ringMs: Long,
+        remainingMs: Long,
+    ) = runTest {
         setupServer(webhookId = "registration")
         prepareAuthenticationAnswer()
         assertTrue(webSocketCore.connect())
-        val clock = FakeClock().apply { currentInstant = Instant.fromEpochMilliseconds(1_800_000_000_000L) }
-        val channel = NativeCallRepository(webSocketCore, checkNotNull(webSocketCore.sessions.value))
+        val phoneTimeMs = 1_800_000_010_000L
+        val expiresAtMs = phoneTimeMs - phoneOffsetMs + ringMs
+        val time = testScheduler.timeSource
+        val channel = NativeCallRepository(webSocketCore, checkNotNull(webSocketCore.sessions.value), time)
         val id = "70ee83c0-00e7-459a-a28b-48dee5fe16c3"
         every { mockConnection.send(match<String> { it.contains("companion_lab/subscribe") }) } answers {
             webSocketListener.onMessage(
@@ -395,7 +402,7 @@ class WebSocketCoreImplTest {
                 """[
                     {"id":2,"type":"result","success":true,"result":{"version":1,"capabilities":["notify","calls.audio"]}},
                     {"id":2,"type":"event","event":{"type":"hello","version":1,"capabilities":["notify","calls.audio"],"binding_id":"4ea1d676-42f3-4228-9d65-fb1b8c5bb297"}},
-                    {"id":2,"type":"event","event":{"type":"call","kind":"start","invitation_id":"$id","expires_at_ms":1800000091300}}
+                    {"id":2,"type":"event","event":{"type":"call","kind":"start","invitation_id":"$id","expires_at_ms":$expiresAtMs}}
                 ]""",
             )
             true
@@ -403,14 +410,16 @@ class WebSocketCoreImplTest {
         every { mockConnection.send(match<String> { it.contains("companion_lab/call") && it.contains("get") }) } answers {
             webSocketListener.onMessage(
                 mockConnection,
-                """{"id":3,"type":"result","success":true,"result":{"invitation_id":"$id","state":"ringing","caller":"Caller","remaining_ms":89000}}""",
+                """{"id":3,"type":"result","success":true,"result":{"invitation_id":"$id","state":"ringing","caller":"Caller","remaining_ms":$remainingMs}}""",
             )
             true
         }
-        channel.events(clock).test {
+        channel.events().test {
             establishSubscription()
             val start = awaitItem() as NativeCallEvent.Start
-            assertEquals(NativeCallDescription("Caller", 89.seconds), channel.describe(start, clock))
+            assertEquals(expiresAtMs, start.expiresAtMs)
+            val deadline = time.markNow() + remainingMs.milliseconds
+            assertEquals(NativeCallDescription("Caller", deadline), channel.describe(start))
             closeConnection()
             awaitComplete()
         }

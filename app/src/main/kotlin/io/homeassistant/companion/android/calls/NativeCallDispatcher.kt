@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.annotation.RequiresApi
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.homeassistant.companion.android.common.data.call.NativeCallDescription
 import io.homeassistant.companion.android.common.data.call.NativeCallEvent
 import io.homeassistant.companion.android.common.data.call.NativeCallInvitation
 import io.homeassistant.companion.android.common.data.call.NativeCallRepository
@@ -13,18 +14,15 @@ import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.time.Clock
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 
 /** Own one incoming-call subscription for the lifetime of a server's Local Push collector. */
@@ -32,7 +30,6 @@ import timber.log.Timber
 class NativeCallDispatcher @Inject internal constructor(
     @ApplicationContext private val context: Context,
     private val serverManager: ServerManager,
-    private val clock: Clock,
     private val state: NativeCallStateRepository,
 ) {
     /** Stop a call on opt-out, trust withdrawal, disconnect, server removal or worker cancellation. */
@@ -42,9 +39,7 @@ class NativeCallDispatcher @Inject internal constructor(
             val integration = serverManager.integrationRepository(serverId)
             integration.observeNativeCalls().distinctUntilChanged().collectLatest { enabled ->
                 if (enabled && context.canReceiveNativeCalls()) {
-                    serverManager.webSocketRepository(serverId).nativeCallSessions().collectLatest { session ->
-                        if (session != null) collectSession(session, notify)
-                    }
+                    observeSessions(serverId, notify)
                 }
             }
         } catch (error: CancellationException) {
@@ -55,42 +50,74 @@ class NativeCallDispatcher @Inject internal constructor(
         }
     }
 
-    private suspend fun collectSession(repository: NativeCallRepository, notify: suspend (String) -> Unit) =
-        coroutineScope {
-            val pending = mutableMapOf<NativeCallInvitation, Job>()
-            try {
-                repository.events(clock).collect { event ->
-                    pending.entries.removeAll { it.value.isCompleted }
-                    when (event) {
-                        is NativeCallEvent.Notification -> notify(event.message)
-                        is NativeCallEvent.End -> {
-                            pending.remove(event.invitation)?.cancelAndJoin()
-                            state.find(event.invitation)?.end?.complete(CallEnd.Remote)
-                        }
-                        is NativeCallEvent.Start -> pending[event.invitation] = launch {
-                            try {
-                                ring(event, repository)
-                            } catch (error: IOException) {
-                                Timber.w("Invitation no longer available (%s)", error.javaClass.simpleName)
-                            }
-                        }
-                    }
-                }
-            } finally {
-                pending.values.forEach { it.cancel() }
-                // A just-validated invitation can be between the last suspension and service start.
-                withContext(NonCancellable) {
-                    pending.values.joinAll()
-                    state.disconnect(repository)
+    private suspend fun observeSessions(serverId: Int, notify: suspend (String) -> Unit) {
+        // This reference cannot outlive this server's opt-in. Never retain the old service or socket.
+        var interrupted: InterruptedCall? = null
+        serverManager.webSocketRepository(serverId).nativeCallSessions().collectLatest { repository ->
+            if (repository != null) {
+                try {
+                    collectSession(repository, interrupted, notify)
+                } finally {
+                    // coroutineScope has joined all validation jobs before the next session starts.
+                    interrupted = state.disconnect(repository) ?: interrupted
                 }
             }
         }
+    }
 
-    private suspend fun ring(start: NativeCallEvent.Start, repository: NativeCallRepository) {
+    private suspend fun collectSession(
+        repository: NativeCallRepository,
+        interrupted: InterruptedCall?,
+        notify: suspend (String) -> Unit,
+    ) = coroutineScope {
+        val pending = mutableMapOf<NativeCallInvitation, Job>()
+        try {
+            repository.events().collect { event ->
+                pending.entries.removeAll { it.value.isCompleted }
+                when (event) {
+                    is NativeCallEvent.Notification -> notify(event.message)
+                    is NativeCallEvent.End -> {
+                        pending.remove(event.invitation)?.cancelAndJoin()
+                        state.find(event.invitation)?.end?.complete(CallEnd.Remote)
+                    }
+                    is NativeCallEvent.Start -> pending[event.invitation] = launch {
+                        try {
+                            ring(event, repository, interrupted)
+                        } catch (error: IOException) {
+                            Timber.w("Invitation no longer available (%s)", error.javaClass.simpleName)
+                        }
+                    }
+                }
+            }
+        } finally {
+            pending.values.forEach { it.cancel() }
+        }
+    }
+
+    private suspend fun validate(
+        start: NativeCallEvent.Start,
+        repository: NativeCallRepository,
+        interrupted: InterruptedCall?,
+    ): NativeCallDescription? {
+        if (interrupted?.invitation?.callId != start.invitation.callId) return repository.describe(start)
+        val deadline = interrupted.deadline?.takeIf { interrupted.invitation == start.invitation }
+        return deadline?.let { prior ->
+            withTimeoutOrNull(-prior.elapsedNow()) {
+                state.awaitRetirement(start.invitation)
+                val live = repository.describe(start) ?: return@withTimeoutOrNull null
+                live.copy(deadline = minOf(live.deadline, prior))
+            }
+        }
+    }
+
+    private suspend fun ring(
+        start: NativeCallEvent.Start,
+        repository: NativeCallRepository,
+        interrupted: InterruptedCall?,
+    ) {
         if (!SdkVersion.isAtLeast(Build.VERSION_CODES.O)) return
         val invitation = start.invitation
-        val description = repository.describe(start, clock) ?: return
-        // Start the monotonic timer before rechecking the stored permission.
+        val description = validate(start, repository, interrupted) ?: return
         val call = NativeCallState(invitation, description, repository)
         if (!context.canReceiveNativeCalls() ||
             !serverManager.integrationRepository(invitation.serverId).acceptsNativeCalls() ||

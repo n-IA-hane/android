@@ -7,8 +7,8 @@ import io.homeassistant.companion.android.common.data.websocket.WebSocketSession
 import io.homeassistant.companion.android.common.data.websocket.impl.entities.WebRtcIceServer
 import io.homeassistant.companion.android.common.data.websocket.impl.entities.webRtcJsonMapper
 import java.io.IOException
-import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -30,9 +30,10 @@ private const val MAX_SDP_LENGTH = 65536
 class NativeCallRepository internal constructor(
     private val core: WebSocketCore,
     private val session: WebSocketSession,
+    private val timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
 ) {
     /** Subscribe with the current mobile registration of this server. */
-    fun events(clock: Clock): Flow<NativeCallEvent> = flow {
+    fun events(): Flow<NativeCallEvent> = flow {
         val server = core.server() ?: return@flow
         val webhook = server.connection.webhookId?.takeIf(String::isNotBlank) ?: return@flow
         val request = mapOf(
@@ -50,13 +51,14 @@ class NativeCallRepository internal constructor(
                 if (error !is UnknownSubscriptionException) throw error
                 Timber.d("Incoming calls are unavailable on this server")
             }
-        emitAll(channel.mapNotNull { events.receive(it, clock.now().toEpochMilliseconds()) })
+        emitAll(channel.mapNotNull(events::receive))
     }
 
     /** Recheck eligibility and expiry after the round trip, before displaying an incoming call. */
-    suspend fun describe(start: NativeCallEvent.Start, clock: Clock): NativeCallDescription? {
+    suspend fun describe(start: NativeCallEvent.Start): NativeCallDescription? {
+        val requestedAt = timeSource.markNow()
         val result = command(start.invitation, "get")
-        return start.description(result, clock.now().toEpochMilliseconds())
+        return start.description(result, requestedAt)
     }
 
     /** Reserve the invitation for the device that answered. */

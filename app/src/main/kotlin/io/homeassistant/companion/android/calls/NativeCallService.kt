@@ -113,8 +113,9 @@ internal class NativeCallService : LifecycleService() {
                 try {
                     if (call.end.await() != CallEnd.Remote) finishProvider(call)
                 } finally {
-                    state.finish(call)
+                    // Request shutdown before releasing the slot to an overlapping replay.
                     stopSelf()
+                    state.finish(call)
                 }
             }
         }

@@ -1,43 +1,154 @@
 # Incoming audio calls on Android
 
-This branch is an experiment against the [Companion protocol lab](https://github.com/n-IA-hane/core/tree/lab/companion-calls/companion_lab). It requires a compatible test server and an authorized source of incoming calls. The app keeps the normal Android application ID, registration, login and notification settings for each build variant.
+## Try a local call without a PBX or Firebase
 
-## Try it on a phone
+Ring an Android phone from Home Assistant, answer with Android Telecom and
+hear your own voice through headphones. The demo doorbell uses WebRTC on your
+local network. You need a test Home Assistant account and a phone or emulator
+with Android 8 or later, a microphone and Telecom support.
 
-1. Add the test server through normal Companion onboarding. Use a phone with Android 8 or later, a microphone and Android Telecom. On Android 17 and later, allow local network access for a local server. If access is blocked, follow the app’s network permission warning and return to Home Assistant.
-2. In Companion settings, select that trusted server and open **Persistent connection**. Choose **Always** to keep listening while the screen is off. Other connection policies also restrict when calls can arrive.
-3. Turn on **Incoming calls**. Grant notification and microphone permissions. Calls are off by default for each server.
-4. Trigger an incoming audio call on the test server. Use the Android controls to answer or decline. During a call you can mute, switch between available audio devices and hang up. A system mute takes precedence over the app control.
-5. Turn off **Incoming calls** to stop listening for calls from that server. Removing trust clears the setting. The existing Local Push notification channel continues to follow its original settings.
+### Set up the test server
 
-Android may restrict foreground services or notifications. A matched registration, network access and a working persistent connection are required. The experiment covers one incoming call at a time. It does not implement video, outbound dialing, hold or call waiting.
+Follow [Try a call without a PBX](https://github.com/n-IA-hane/core/tree/lab/companion-calls/companion_lab#try-a-call-without-a-pbx)
+in [Companion Lab](https://github.com/n-IA-hane/core/tree/lab/companion-calls/companion_lab).
+Use a disposable Home Assistant instance with **Mobile App** enabled. Install
+both custom integrations, `companion_lab` and `companion_lab_demo`, and restart
+the test instance. The built-in Mobile App integration stays unchanged.
 
-## Connection and media lifetime
+### Build and install the minimal app
 
-- The Local Push worker observes the server's existing authenticated WebSocket. Enabling calls adds a version 1 `companion_lab/subscribe` subscription with the current mobile registration and the `notify` and `calls.audio` capabilities. Messages on this subscription are plain notifications or call events. Ordinary notifications continue to use their existing pipeline.
-- The client checks the acknowledgement, initial `hello`, binding, invitation ID and timestamp format. Only an authenticated `get` response with a live caller and positive `remaining_ms` can start ringing. The phone caps this at 90 seconds and deducts the round trip using a monotonic timer. A difference between the server and phone clocks cannot suppress a valid invitation or extend its ring time. A second invitation while occupied receives `busy`. A terminal event also suppresses a late duplicate start.
-- Only a manual answer and a successful `answer` reply can start negotiation. The existing WebRTC module requests current ICE servers from `web_rtc/ice_servers` on the same connection. It can attempt a direct connection if ICE server lookup is unavailable. Neither microphone transmission nor playback is enabled until `ready` confirms the call is active.
-- Opt-out, lost trust, a terminal event or socket loss closes the call locally. A reconnect creates a new subscription. If Home Assistant is still starting and returns `unknown_command`, the client waits once for `integration/wait` on that connection, for up to 30 seconds. Only an explicit `integration_loaded: true` permits one more subscription attempt. A rejected registration is never retried this way. The server may replay an unanswered invitation to the same authenticated registration. If Android is still closing the previous call, the client waits for that slot to be released, then checks the exact binding and invitation with a fresh `get`. The original monotonic deadline remains an upper limit. Answering requires a new manual action. Old notification buttons cannot control the new presentation.
-- The app never derives an endpoint from an invitation. It reuses Home Assistant authentication, network selection and connection security. Per-call commands, SDP and ICE candidates stay on the original authenticated socket. The client does not persist call descriptions or temporary relay credentials.
+Start with a clean checkout of the `lab/companion-calls` branch of
+`n-IA-hane/android`. Earlier Companion Phone releases use a different call
+interface. Use a separate test profile and keep debug logs private.
 
-## Optional Firebase wake for a private full build
+Use JDK 25, Android SDK 37.2, NDK 29.0.14206865 and CMake 4.1.2. The first
+build downloads dependencies. The repository's mock Google Services file
+satisfies the build plugin without a Firebase project.
 
-This experiment is off by default. To test it, configure your own Firebase Android client for the full debug package and use an isolated Home Assistant installation with a matching call delivery adapter. Keep the Firebase client configuration private and all sending credentials on the server. Use a dedicated test profile with only the test server registered. Build with `-PcompanionCallWake=true`. That option substitutes reserved `.invalid` addresses for the public push and rate-limit gateways and disables HTTP body logging. Normal cloud notification delivery through those gateways is unavailable in this test build.
-
-Enable **Always** and **Incoming calls** on the trusted server. The first accepted subscription associates the binding with the current user and Mobile App registration using fingerprints. Turning off incoming calls, removing trust or deleting the server clears this association. A different user or webhook needs a fresh authenticated subscription.
-
-A high-priority FCM data message with the six v1 fields in the [wake fixture](../common/src/test/resources/companion_lab/vectors.json) can advance a pending Local Push reconnect. Each value must be a string. The message expires at its wire deadline and cannot supply a caller, an endpoint or an answer. One short WorkManager request checks the saved registration, login, permissions and consent. The normal Local Push worker still owns the socket and the authenticated invitation. If Android has reclaimed the app process, the request can schedule that same worker again. Android can delay or downgrade push delivery. Force-stopped apps require a manual launch.
-
-## Reproducible checks
-
-Follow the repository's [Android setup](../README.md) for SDK requirements and mock Google Services files. The [shared v1 fixture](../common/src/test/resources/companion_lab/vectors.json) includes the four local delivery traces.
+Run these commands from the repository root with one x86_64 emulator
+connected through ADB.
 
 ```sh
-./gradlew :common:testDebugUnitTest --tests '*NativeCall*' --tests '*WebSocketCoreImplTest*' --tests '*IntegrationRepositoryImplTest*'
-./gradlew :app:testMinimalDebugUnitTest --tests '*NativeCall*' --tests '*WebsocketManagerTest*'
+cp -n .github/mock-google-services.json app/google-services.json
 ./gradlew -Pabis=x86_64 :app:assembleMinimalDebug
-./gradlew -PcompanionCallWake=true :app:testFullDebugUnitTest --tests '*NativeCall*'
-./gradlew -PcompanionCallWake=true -Pabis=x86_64 :app:assembleFullDebug
+adb install app/build/outputs/apk/minimal/debug/app-minimal-debug.apk
 ```
 
-JVM tests exercise the real protocol adapter and call lifecycle with simulated platform and media boundaries. Verify incoming calls on a device separately, including the lock screen, permission denial, competing answers, cancel during setup, connection loss, audio in both directions and teardown after either party hangs up.
+For an ARM64 phone, replace `-Pabis=x86_64` with `-Pabis=arm64-v8a`.
+The minimal debug package is `io.homeassistant.companion.android.minimal.debug`.
+
+### Ring the phone
+
+1. Add the test server in Companion. On Android 17 or later, grant local
+   network access for a local server. A successful login alone does not mean
+   the background connection can run.
+2. In **Settings > Companion app**, select the test server. On a server you
+   trust, check that **Security > Remotely control app & device** is enabled.
+   This setting also allows remote commands from that server.
+3. Open **Persistent connection**, choose **Always**, then enable
+   **Incoming calls**. Grant notification and microphone permissions.
+   The minimal app defaults to **Always**. The full app defaults to **Never**,
+   which hides the call switch until you select a connection policy.
+4. As a Home Assistant administrator, open **Developer tools > Actions**.
+   Run `companion_lab_demo.notice` for the newly registered device. Look for
+   **Companion Lab is connected** in Android notifications.
+5. Put on headphones. Run `companion_lab_demo.ring` for the same device.
+   Answer within 30 seconds and speak. To test two phones, select both
+   registered devices. The first to connect hears the echo and the other
+   stops ringing. Declining on one phone leaves the other ringing.
+6. Hang up on Android or run `companion_lab_demo.cancel`. Turn off
+   **Incoming calls** to withdraw the subscription for this server.
+
+## What happens on each server
+
+Incoming calls are off by default for each server. Removing trust clears
+that server's choice. Each enabled server uses its existing authenticated
+Local Push WebSocket. This client requires both `notify` and `calls.audio`
+in version 1 of `companion_lab/subscribe`. Ordinary Local Push notifications
+keep using their existing route. Leave calls off on servers without the lab
+integration. There is no fallback to the earlier Companion Phone call
+protocol. We have not tested an older server and a lab server on the same
+phone.
+
+If Home Assistant is starting and returns `unknown_command`, the client waits
+once for `integration/wait` on the same connection, for up to 30 seconds.
+It retries only after `integration_loaded` is true and the registration still
+matches. A denial or timeout ends that attempt.
+
+The phone validates the invitation and asks Home Assistant for the caller
+and remaining time with `get`. It deducts the round trip from a monotonic
+timer capped at 90 seconds. A replay during ringing requires the same binding,
+a fresh check and a new manual answer within the original deadline. Old
+notification buttons cannot control a replacement call.
+
+After a manual answer, the app requests the current ICE servers from
+`web_rtc/ice_servers` for the native WebRTC module. If lookup fails, it can
+try a direct connection. Microphone transmission and playback stay disabled
+until `ready` confirms that the provider accepted this phone. System mute
+takes precedence over the app control. Losing the socket ends an active
+call. The app handles one incoming audio call at a time, without video,
+hold or outbound dialing.
+
+## Optional Firebase wake with a private project
+
+Use a separate test profile with **only the lab server** registered. Call
+consent is per server, but the full app updates the messaging token on all
+registered servers. The `companionCallWake` build flag is off by default.
+Enabling it replaces the public push and rate-limit gateways with reserved
+`.invalid` addresses for the entire build and disables HTTP body logging.
+Ordinary cloud notifications through those gateways will be unavailable.
+
+Register `io.homeassistant.companion.android.debug` in your own Firebase
+project. Supply its client `google-services.json` privately to the full debug
+variant. The Google Services plugin accepts `app/src/full/debug/google-services.json`.
+Keep it out of Git and keep sending credentials on the server. Use an x86_64
+emulator with Google Play services for these commands.
+
+```sh
+./gradlew -PcompanionCallWake=true -Pabis=x86_64 :app:assembleFullDebug
+adb install app/build/outputs/apk/full/debug/app-full-debug.apk
+```
+
+Choose **Always** and enable **Incoming calls** as above. The authenticated
+`hello` associates the binding with the current user and Mobile App registration
+using fingerprints. A new user or webhook needs a fresh subscription.
+
+The demo server alone cannot send FCM. A trusted adapter must
+[enrol the live binding](https://github.com/n-IA-hane/core/blob/lab/companion-calls/companion_lab/protocol/README.md)
+and a private sender must deliver a high-priority, data-only message with
+zero time to live. Send the six fields in the [wake fixture](../common/src/test/resources/companion_lab/vectors.json)
+as strings. Only send while the invitation is still ringing and the socket
+is disconnected.
+
+The phone checks the push expiry against its clock, then rechecks the
+registration, login, permissions and consent. The wake can bring forward
+a pending reconnect. Home Assistant sends the live invitation and any
+cancellation over the authenticated connection. Push data cannot supply
+a caller or answer a call.
+
+## What we measured
+
+In the [Android lab trial](https://github.com/n-IA-hane/core/blob/lab/companion-calls/companion_lab/ANDROID17-FCM.md),
+four FCM messages reached an Android 17 Google Play emulator, including one in
+forced deep Doze. Telecom reported ringing while the display stayed off.
+We woke and unlocked the emulator to answer. The app process stayed alive.
+The trial did not cover answering while locked, recovery after process
+termination or physical handsets.
+
+The measured APK came from `4b94920bb`. The two later changes added a test
+assertion in `44ef15ab2` and simplified the unique registration lookup in
+`47318242d`. We checked those changes separately with JVM tests.
+
+## JVM checks
+
+Use the minimal setup for the first two commands and the private full setup
+for the third. These tests simulate the platform and media boundaries.
+
+```sh
+./gradlew :common:testDebugUnitTest --tests '*NativeCall*' \
+  --tests '*WebSocketCoreImplTest*' --tests '*IntegrationRepositoryImplTest*'
+./gradlew :app:testMinimalDebugUnitTest \
+  --tests '*NativeCall*' --tests '*WebsocketManagerTest*'
+./gradlew -PcompanionCallWake=true :app:testFullDebugUnitTest \
+  --tests '*NativeCall*' --tests '*WebsocketManagerTest*'
+```

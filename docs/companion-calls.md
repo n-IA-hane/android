@@ -4,7 +4,7 @@ This branch is an experiment against the [Companion protocol lab](https://github
 
 ## Try it on a phone
 
-1. Add the test server through normal Companion onboarding. Use a phone with Android 8 or later, a microphone and Android Telecom.
+1. Add the test server through normal Companion onboarding. Use a phone with Android 8 or later, a microphone and Android Telecom. On Android 17 and later, allow local network access for a local server. If access is blocked, follow the app’s network permission warning and return to Home Assistant.
 2. In Companion settings, select that trusted server and open **Persistent connection**. Choose **Always** to keep listening while the screen is off. Other connection policies also restrict when calls can arrive.
 3. Turn on **Incoming calls**. Grant notification and microphone permissions. Calls are off by default for each server.
 4. Trigger an incoming audio call on the test server. Use the Android controls to answer or decline. During a call you can mute, switch between available audio devices and hang up. A system mute takes precedence over the app control.

@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.core.net.toUri
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
 import io.homeassistant.companion.android.calls.canReceiveNativeCalls
@@ -65,8 +66,7 @@ class WebsocketSettingFragment : Fragment() {
         if (enabled && !requireContext().canReceiveNativeCalls()) {
             val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
             if (SdkVersion.isAtLeast(Build.VERSION_CODES.TIRAMISU)) {
-                permissions +=
-                    Manifest.permission.POST_NOTIFICATIONS
+                permissions += Manifest.permission.POST_NOTIFICATIONS
             }
             requestCallPermissions.launch(permissions.toTypedArray())
         } else {
@@ -89,13 +89,21 @@ class WebsocketSettingFragment : Fragment() {
                     val settingFlow = remember { viewModel.getSettingFlow(serverId) }
                     val settings = settingFlow.collectAsState(initial = null)
                     val calls = remember(serverId) { viewModel.incomingCalls(serverId) }
-                    val enabled by calls.collectAsStateWithLifecycle(initialValue = null)
+                    val callSetting by calls.collectAsStateWithLifecycle(
+                        initialValue = null,
+                        minActiveState = Lifecycle.State.RESUMED,
+                    )
                     WebsocketSettingView(
                         websocketSetting = settings.value?.websocketSetting ?: DEFAULT_WEBSOCKET_SETTING,
                         unrestrictedBackgroundAccess = isIgnoringBatteryOptimizations,
                         hasWifi = wifiHelper.hasWifi(),
-                        incomingCalls = enabled?.takeIf { context.supportsNativeCalls() },
-                        showPermissionHint = showPermissionHint,
+                        incomingCalls = callSetting?.enabled?.takeIf { context.supportsNativeCalls() },
+                        incomingCallsSummary = when {
+                            callSetting?.needsLocalNetwork == true ->
+                                commonR.string.local_network_permission_short_message
+                            showPermissionHint -> commonR.string.native_calls_permissions_missing
+                            else -> commonR.string.native_calls_summary
+                        },
                         onIncomingCallsChanged = ::setIncomingCalls,
                         onSettingChanged = { viewModel.updateWebsocketSetting(serverId, it) },
                         onBackgroundAccessTapped = {

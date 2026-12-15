@@ -3,6 +3,7 @@ package io.homeassistant.companion.android.settings.websocket.views
 import android.app.UiModeManager
 import android.content.res.Configuration
 import android.os.Build
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -44,7 +45,7 @@ fun WebsocketSettingView(
     onSettingChanged: (WebsocketSetting) -> Unit,
     onBackgroundAccessTapped: () -> Unit,
     incomingCalls: Boolean?,
-    showPermissionHint: Boolean,
+    @StringRes incomingCallsSummary: Int,
     onIncomingCallsChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -126,7 +127,7 @@ fun WebsocketSettingView(
             if (incomingCalls != null && (incomingCalls || websocketSetting != WebsocketSetting.NEVER)) {
                 IncomingCallsSetting(
                     checked = incomingCalls,
-                    showPermissionHint = showPermissionHint,
+                    summary = incomingCallsSummary,
                     onCheckedChange = onIncomingCallsChanged,
                 )
             }
@@ -146,7 +147,7 @@ fun WebsocketSettingView(
 }
 
 @Composable
-private fun IncomingCallsSetting(checked: Boolean, showPermissionHint: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun IncomingCallsSetting(checked: Boolean, @StringRes summary: Int, onCheckedChange: (Boolean) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth()
             .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
@@ -155,11 +156,6 @@ private fun IncomingCallsSetting(checked: Boolean, showPermissionHint: Boolean, 
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = HADimens.SPACE2)) {
             Text(stringResource(R.string.native_calls), style = HATextStyle.Body)
-            val summary = if (showPermissionHint) {
-                R.string.native_calls_permissions_missing
-            } else {
-                R.string.native_calls_summary
-            }
             Text(stringResource(summary), style = HATextStyle.Body)
         }
         HASwitch(checked = checked, onCheckedChange = null)

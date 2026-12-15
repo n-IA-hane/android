@@ -108,6 +108,7 @@ class IntegrationRepositoryImpl @AssistedInject constructor(
         private const val PREF_SESSION_TIMEOUT = "session_timeout"
         private const val PREF_SESSION_EXPIRE = "session_expire"
         private const val PREF_TRUSTED = "trusted"
+        private const val PREF_NATIVE_CALLS = "native_calls"
         private const val PREF_SEC_WARNING_NEXT = "sec_warning_last"
         private const val PREF_LAST_USED_PIPELINE_ID = "last_used_pipeline"
         private const val PREF_LAST_USED_PIPELINE_STT = "last_used_pipeline_stt"
@@ -253,6 +254,7 @@ class IntegrationRepositoryImpl @AssistedInject constructor(
         localStorage.remove("${serverId}_$PREF_CHECK_SENSOR_REGISTRATION_NEXT")
         localStorage.remove("${serverId}_$PREF_SESSION_TIMEOUT")
         localStorage.remove("${serverId}_$PREF_SESSION_EXPIRE")
+        localStorage.remove("${serverId}_$PREF_NATIVE_CALLS")
         localStorage.remove("${serverId}_$PREF_TRUSTED")
         localStorage.remove("${serverId}_$PREF_SEC_WARNING_NEXT")
         localStorage.remove("${serverId}_$PREF_LAST_USED_PIPELINE_ID")
@@ -362,7 +364,22 @@ class IntegrationRepositoryImpl @AssistedInject constructor(
 
     override suspend fun isTrusted(): Boolean = localStorage.getBooleanOrNull("${serverId}_$PREF_TRUSTED") ?: true
 
-    override suspend fun setTrusted(trusted: Boolean) = localStorage.putBoolean("${serverId}_$PREF_TRUSTED", trusted)
+    override suspend fun setTrusted(trusted: Boolean) {
+        localStorage.putBoolean("${serverId}_$PREF_TRUSTED", trusted)
+        if (!trusted) setNativeCalls(false)
+    }
+
+    override suspend fun acceptsNativeCalls(): Boolean =
+        localStorage.getBoolean("${serverId}_$PREF_NATIVE_CALLS") && isTrusted()
+
+    override suspend fun observeNativeCalls(): Flow<Boolean> =
+        localStorage.observeChanges("${serverId}_$PREF_NATIVE_CALLS", "${serverId}_$PREF_TRUSTED") {
+            acceptsNativeCalls()
+        }
+
+    override suspend fun setNativeCalls(enabled: Boolean) {
+        localStorage.putBoolean("${serverId}_$PREF_NATIVE_CALLS", enabled && isTrusted())
+    }
 
     override suspend fun getNotificationRateLimits(): RateLimitResponse {
         val pushToken = localStorage.getString(PREF_PUSH_TOKEN) ?: ""

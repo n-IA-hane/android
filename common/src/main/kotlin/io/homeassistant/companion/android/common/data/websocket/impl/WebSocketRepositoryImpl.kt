@@ -1,6 +1,7 @@
 package io.homeassistant.companion.android.common.data.websocket.impl
 
 import io.homeassistant.companion.android.common.data.HomeAssistantVersion
+import io.homeassistant.companion.android.common.data.call.NativeCallRepository
 import io.homeassistant.companion.android.common.data.integration.ActionData
 import io.homeassistant.companion.android.common.data.integration.EntityFilter
 import io.homeassistant.companion.android.common.data.integration.IntegrationDomains.TODO_DOMAIN
@@ -57,6 +58,7 @@ import io.homeassistant.companion.android.common.util.toHexString
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -102,6 +104,10 @@ class WebSocketRepositoryImpl internal constructor(
     private val serverManager: ServerManager,
 ) : WebSocketListener(),
     WebSocketRepository {
+
+    override fun nativeCallSessions(): Flow<NativeCallRepository?> = webSocketCore.sessions.map { session ->
+        session?.let { NativeCallRepository(webSocketCore, it) }
+    }
 
     override fun getConnectionState(): WebSocketState {
         return webSocketCore.getConnectionState()

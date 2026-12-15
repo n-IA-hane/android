@@ -1,5 +1,6 @@
 package io.homeassistant.companion.android.common.data.websocket
 
+import io.homeassistant.companion.android.common.data.call.NativeCallRepository
 import io.homeassistant.companion.android.common.data.integration.EntityFilter
 import io.homeassistant.companion.android.common.data.integration.impl.entities.EntityResponse
 import io.homeassistant.companion.android.common.data.servers.ServerManager
@@ -37,6 +38,9 @@ import javax.inject.Provider
 import kotlinx.coroutines.flow.Flow
 
 interface WebSocketRepository {
+    /** A fresh call channel for each authenticated connection, or null while disconnected. */
+    fun nativeCallSessions(): Flow<NativeCallRepository?>
+
     fun getConnectionState(): WebSocketState
     fun shutdown()
     suspend fun sendPing(): Boolean

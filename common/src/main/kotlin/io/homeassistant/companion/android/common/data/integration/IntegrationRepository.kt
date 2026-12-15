@@ -73,6 +73,15 @@ interface IntegrationRepository {
 
     suspend fun setTrusted(trusted: Boolean)
 
+    /** Calls require both trust and an explicit choice on this server. */
+    suspend fun acceptsNativeCalls(): Boolean
+
+    /** Observe the effective setting, including trust changes. */
+    suspend fun observeNativeCalls(): Flow<Boolean>
+
+    /** Enable or withdraw incoming calls on this server. */
+    suspend fun setNativeCalls(enabled: Boolean)
+
     suspend fun shouldNotifySecurityWarning(): Boolean
 
     suspend fun getAssistResponse(

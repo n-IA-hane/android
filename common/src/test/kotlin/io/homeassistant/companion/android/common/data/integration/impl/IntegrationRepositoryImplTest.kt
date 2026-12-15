@@ -39,6 +39,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.BeforeEach
@@ -73,6 +74,28 @@ class IntegrationRepositoryImplTest {
         coEvery { connectionStateProvider.urlFlow(any()) } returns flowOf(UrlState.HasUrl(url.toUrl()))
 
         repository = IntegrationRepositoryImpl(integrationService, serverManager, serverID, localStorage, "", "", "", "")
+    }
+
+    @Test
+    fun `Given two servers when opting in then only the trusted server may receive calls`() = runTest {
+        val values = mutableMapOf<String, Boolean>()
+        coEvery { localStorage.putBoolean(any(), any()) } answers { values[firstArg()] = secondArg() }
+        coEvery { localStorage.getBoolean(any()) } answers { values[firstArg()] == true }
+        coEvery { localStorage.getBooleanOrNull(any()) } answers { values[firstArg()] }
+        val other = IntegrationRepositoryImpl(integrationService, serverManager, 43, localStorage, "", "", "", "")
+
+        assertFalse(repository.acceptsNativeCalls())
+        repository.setNativeCalls(true)
+        assertTrue(repository.acceptsNativeCalls())
+        assertFalse(other.acceptsNativeCalls())
+        repository.setTrusted(false)
+        assertFalse(repository.acceptsNativeCalls())
+        repository.setNativeCalls(true)
+        repository.setTrusted(true)
+        assertFalse(repository.acceptsNativeCalls())
+        repository.setNativeCalls(true)
+        repository.setNativeCalls(false)
+        assertFalse(repository.acceptsNativeCalls())
     }
 
     @Test
